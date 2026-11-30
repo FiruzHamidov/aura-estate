@@ -93,8 +93,7 @@ class DeveloperController extends Controller
 
         // загрузка файла логотипа, если пришел
         if ($request->hasFile('logo')) {
-            $path = $request->file('logo')->store('developers', 'public');
-            $data['logo_path'] = $path;
+            $data['logo_path'] = $this->storeLogo($request);
         }
 
         // дефолты счётчиков
@@ -103,7 +102,12 @@ class DeveloperController extends Controller
         $data['total_projects'] = $data['total_projects'] ?? 0;
         $data['moderation_status'] = $data['moderation_status'] ?? 'pending';
 
-        $dev = Developer::create($data);
+        try {
+            $dev = Developer::create($data);
+        } catch (\Throwable $exception) {
+            if ($request->hasFile('logo')) $this->deleteLogo($data['logo_path']);
+            throw $exception;
+        }
 
         return response()->json($dev, 201);
     }
@@ -162,18 +166,47 @@ class DeveloperController extends Controller
 
         $this->validateProjectCounts($data, $developer);
 
-        // если грузим новый логотип — удалим старый (по желанию)
+        $previousLogo = $developer->logo_path;
         if ($request->hasFile('logo')) {
-            if ($developer->logo_path && Storage::disk('public')->exists($developer->logo_path)) {
-                Storage::disk('public')->delete($developer->logo_path);
-            }
-            $path = $request->file('logo')->store('developers', 'public');
-            $data['logo_path'] = $path;
+            $data['logo_path'] = $this->storeLogo($request);
         }
 
-        $developer->update($data);
+        try {
+            $developer->update($data);
+        } catch (\Throwable $exception) {
+            if ($request->hasFile('logo')) $this->deleteLogo($data['logo_path']);
+            throw $exception;
+        }
+        if ($request->hasFile('logo') && $previousLogo && $previousLogo !== $developer->logo_path) {
+            $this->deleteLogo($previousLogo);
+        }
 
         return response()->json($developer->refresh());
+    }
+
+    private function storeLogo(Request $request): string
+    {
+        try {
+            $path = $request->file('logo')->store('developers', 'public');
+        } catch (\Throwable $exception) {
+            report($exception);
+            $path = false;
+        }
+        if (! $path) {
+            throw ValidationException::withMessages(['logo' => 'Не удалось сохранить логотип. Попробуйте ещё раз.']);
+        }
+
+        return $path;
+    }
+
+    private function deleteLogo(string $path): void
+    {
+        // Cleanup must not turn a successful save into a failed response.
+        try {
+            if (! Developer::where('logo_path', $path)->exists()) Storage::disk('public')->delete($path);
+        } catch (\Throwable $exception) {
+            report($exception);
+        }
     }
 
     private function validateProjectCounts(array $data, ?Developer $developer = null): void
