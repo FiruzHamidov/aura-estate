@@ -314,7 +314,8 @@ class NewBuildingAgentAccessTest extends TestCase
             }
             DB::table($catalog)->insert($values);
         }
-        $path = '/api/'.$catalog;
+        if ($catalog === 'developers') $this->actingAsRole('agent');
+        $path = '/api/'.($catalog === 'developers' ? 'admin/' : '').$catalog;
         $query = '?per_page=15&sort=name&dir=asc';
         $first = $this->getJson($path.$query)->assertOk()->assertJsonPath('total', 17)
             ->assertJsonPath('last_page', 2)->assertJsonCount(15, 'data');

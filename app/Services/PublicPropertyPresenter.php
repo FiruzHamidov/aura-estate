@@ -101,6 +101,10 @@ final class PublicPropertyPresenter
             'tags',
         ] as $relation) {
             if ($property->relationLoaded($relation)) {
+                if ($relation === 'developer' && $property->developer?->moderation_status !== 'approved') {
+                    $payload['developer'] = null;
+                    continue;
+                }
                 $payload[Str::snake($relation)] = $property->getRelation($relation)?->toArray();
             }
         }

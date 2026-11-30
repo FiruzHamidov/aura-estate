@@ -282,6 +282,11 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
 
 Route::middleware('auth:sanctum')->post('/user/account-deletion', [AccountDeletionController::class, 'destroy']);
 
+Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
+    Route::get('admin/developers', [DeveloperController::class, 'adminIndex']);
+    Route::get('admin/developers/{developer}', [DeveloperController::class, 'adminShow']);
+});
+
 // --- Новостройки (public index/show + ВЛОЖЕННЫЕ index/show) ---
 Route::scopeBindings()->group(function () {
     Route::apiResource('developers', DeveloperController::class)->only(['index', 'show']);

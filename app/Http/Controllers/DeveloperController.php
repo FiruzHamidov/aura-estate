@@ -16,12 +16,25 @@ class DeveloperController extends Controller
      */
     public function index(Request $request)
     {
+        return $this->listing($request, false);
+    }
+
+    public function adminIndex(Request $request)
+    {
+        $this->authorizeCatalogRead($request);
+
+        return $this->listing($request, true);
+    }
+
+    private function listing(Request $request, bool $internal)
+    {
         $request->validate([
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'between:1,100'],
             'search' => ['sometimes', 'nullable', 'string', 'max:255'],
         ]);
         $q = Developer::query()
+            ->when(! $internal, fn ($query) => $query->where('moderation_status', 'approved'))
             ->when($request->filled('search'), function ($qq) use ($request) {
                 $s = trim($request->string('search'));
                 $qq->where(function ($w) use ($s) {
@@ -100,7 +113,26 @@ class DeveloperController extends Controller
      */
     public function show(Developer $developer)
     {
+        abort_unless($developer->moderation_status === 'approved', 404);
+
         return response()->json($developer);
+    }
+
+    public function adminShow(Request $request, Developer $developer)
+    {
+        $this->authorizeCatalogRead($request);
+
+        return response()->json($developer);
+    }
+
+    private function authorizeCatalogRead(Request $request): void
+    {
+        $user = $request->user();
+        abort_unless($user && $user->status === 'active', 403);
+        foreach (['catalogs.details.view', 'catalogs.entries.developers.manage', 'properties.create', 'properties.edit', 'new_buildings.manage'] as $permission) {
+            if ($user->hasPermission($permission)) return;
+        }
+        abort(403);
     }
 
     /**
