@@ -18,6 +18,10 @@ final class PublicInventory
         $result['moderation_status'] = InventoryStatus::legacyBuilding($result['publication_status']);
         foreach (['developer', 'stage', 'location', 'material'] as $relation) {
             if ($building->relationLoaded($relation)) {
+                if ($relation === 'developer' && $building->developer?->moderation_status !== 'approved') {
+                    $result['developer'] = null;
+                    continue;
+                }
                 $result[$relation] = $building->$relation?->only(match ($relation) {
                     'developer' => ['id', 'name', 'logo_path', 'description', 'website', 'founded_year', 'built_count', 'total_projects', 'under_construction_count'],
                     'location' => ['id', 'city', 'district'], default => ['id', 'name', 'slug'],

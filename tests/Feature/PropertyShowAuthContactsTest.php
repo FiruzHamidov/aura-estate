@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Client;
 use App\Models\ClientType;
+use App\Models\Developer;
 use App\Models\Property;
 use App\Models\PropertyStatus;
 use App\Models\PropertyType;
@@ -302,6 +303,9 @@ class PropertyShowAuthContactsTest extends TestCase
     public function test_client_presentation_forces_public_projection_even_with_employee_token(): void
     {
         [, $property, $agent] = $this->publicRopFixture();
+        (require database_path('migrations/2025_09_05_111318_create_developers_table.php'))->up();
+        $developer = Developer::create(['name' => 'Private company', 'moderation_status' => 'pending']);
+        $property->forceFill(['developer_id' => $developer->id])->saveQuietly();
         Schema::create('contract_types', function (Blueprint $table) { $table->id(); $table->string('name'); });
         \Illuminate\Support\Facades\DB::table('contract_types')->insert(['id' => 1, 'name' => 'Private contract']);
         $property->forceFill(['owner_price' => 80000, 'address' => 'Private street 18, apartment 42',
@@ -314,6 +318,7 @@ class PropertyShowAuthContactsTest extends TestCase
         $detail = $this->getJson('/api/properties/'.$property->id)->assertOk()
             ->assertJsonPath('public_view_only', true)
             ->assertJsonPath('price', 100000)
+            ->assertJsonPath('developer', null)
             ->assertJsonPath('latitude', 38.57)
             ->assertJsonPath('longitude', 68.78)
             ->assertJsonPath('responsible_agent.phone', $agent->phone);
@@ -326,6 +331,7 @@ class PropertyShowAuthContactsTest extends TestCase
         foreach (['', '?compact=1'] as $query) {
             $this->getJson('/api/properties'.$query)->assertOk()
                 ->assertJsonPath('data.0.public_view_only', true)
+                ->assertJsonPath('data.0.developer', null)
                 ->assertJsonMissingPath('data.0.owner_price')
                 ->assertJsonMissingPath('data.0.address')
                 ->assertJsonMissingPath('data.0.owner_phone');

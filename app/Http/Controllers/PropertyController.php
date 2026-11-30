@@ -849,6 +849,9 @@ class PropertyController extends Controller
                 }
 
                 $payload = $this->compactFeedProperty($property);
+                if ($property->developer?->moderation_status !== 'approved') {
+                    $payload['developer'] = null;
+                }
                 $payload['agent_id'] = $property->agent_id;
                 $payload['responsible_agent'] = $property->agent?->only(['id', 'name', 'photo']);
 
