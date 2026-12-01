@@ -1654,8 +1654,7 @@ class KpiModuleService
             $daily = $this->dailyPlanResolution($contexts->get($date->toDateString(), $user), $date, $plans, $scopePersonalPlans);
             if ($withBreakdown) $resolution['by_date'][$date->toDateString()] = $daily;
             foreach ($daily['targets'] as $key => $monthlyTarget) {
-                $resolution['targets'][$key] += $periodType === 'day' && $key === 'sales'
-                    ? $monthlyTarget : $monthlyTarget / $date->daysInMonth;
+                $resolution['targets'][$key] += $monthlyTarget / $date->daysInMonth;
                 $resolution['weights'][$key] += $daily['weights'][$key] ?? 0.0;
                 if ($resolution['sources'][$key] !== $daily['sources'][$key]) $resolution['sources'][$key] = 'mixed';
             }
@@ -1798,9 +1797,7 @@ class KpiModuleService
             $target = $resolvedTargets[$metricKey] ?? match ($periodType) {
                 'month' => $monthlyTarget,
                 'week', 'range' => ($monthlyTarget / $daysInMonth) * $daysInPeriod,
-                default => $metricKey === 'sales'
-                    ? $monthlyTarget
-                    : ($monthlyTarget / $daysInMonth),
+                default => $monthlyTarget / $daysInMonth,
             };
 
             $manualValue = (float) $rows->sum($column);

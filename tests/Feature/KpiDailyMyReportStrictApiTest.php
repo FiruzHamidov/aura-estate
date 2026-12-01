@@ -266,7 +266,7 @@ class KpiDailyMyReportStrictApiTest extends TestCase
             ->assertJsonPath('metrics.shows.target_value', 2)
             ->assertJsonPath('metrics.ads.target_value', 20)
             ->assertJsonPath('metrics.calls.target_value', 30)
-            ->assertJsonPath('metrics.sales.target_value', 31)
+            ->assertJsonPath('metrics.sales.target_value', 1)
             ->assertJsonPath('meta.debug.plan_resolution.employee_id', $agent->id)
             ->assertJsonPath('meta.debug.plan_resolution.date', '2026-05-11')
             ->assertJsonPath('meta.debug.plan_resolution.metrics.objects.resolved_from', 'system')
