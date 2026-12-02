@@ -535,6 +535,35 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         self::assertSame(5000, collect($personal->json('metrics'))->firstWhere('key', 'revenue')['value']);
     }
 
+    public function test_dashboard_details_reconcile_totals_and_do_not_expose_other_agents_income(): void
+    {
+        $helper = $this->user('agent', 2);
+        $p = $this->property(['company_commission_amount' => 18480, 'company_commission_currency' => 'TJS']);
+        $this->participant($p, $this->agent, '9240');
+        $this->participant($p, $helper, '9240', 'assistant');
+        $undated = $this->property(['sold_at' => null]);
+        $this->participant($undated, $this->agent, '50');
+        $deleted = $this->property();
+        DB::table('properties')->where('id', $deleted->id)->update(['deleted_at' => now()]);
+        $this->participant($deleted, $this->agent, '100');
+        $rental = $this->property(['moderation_status' => 'rented', 'company_commission_amount' => null]);
+        $this->participant($rental, $this->agent, null);
+        $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11&kind=sale')->assertOk()->json('metrics'))->keyBy('key');
+        self::assertSame([$p->id], array_column($metrics['deals']['listings'], 'property_id'));
+        self::assertCount($metrics['deals']['value'], $metrics['deals']['listings']);
+        self::assertSame($metrics['revenue']['value'], array_sum(array_column($metrics['revenue']['listings'], 'amount_minor')));
+        self::assertSame(1848000, $metrics['revenue']['listings'][0]['amount_minor']);
+        $rentalMetrics = collect($this->getJson('/api/agent-dashboard?month=2026-11&kind=rental')->assertOk()->json('metrics'))->keyBy('key');
+        self::assertSame([$rental->id], array_column($rentalMetrics['deals']['listings'], 'property_id'));
+        self::assertNull($rentalMetrics['revenue']['listings'][0]['amount_minor']);
+        self::assertTrue($rentalMetrics['revenue']['listings'][0]['amount_incomplete']);
+        Sanctum::actingAs($helper);
+        $own = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
+        self::assertSame([], $own['deals']['listings']);
+        self::assertSame([$p->id], array_column($own['revenue']['listings'], 'property_id'));
+        self::assertSame(924000, $own['revenue']['listings'][0]['amount_minor']);
+    }
+
     public function test_month_boundaries_future_and_undated_closings_are_handled_in_dushanbe_time(): void
     {
         config(['app.timezone' => 'UTC']);
@@ -592,6 +621,8 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('summary.deal_count', 0);
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
         self::assertSame(0, $metrics['deals']['value']);
+        self::assertSame([], $metrics['deals']['listings']);
+        self::assertSame([], $metrics['revenue']['listings']);
     }
 
     private function crmFixture(): void

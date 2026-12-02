@@ -49,6 +49,7 @@ final class AgentDashboard
                 $metrics[$metric]['value'] += $value;
             }
         };
+        $details = ['revenue' => [], 'deals' => []];
         foreach ($this->listings->forMonth($month) as $closing) {
             if ($kind !== 'all' && $closing['kind'] !== $kind) {
                 continue;
@@ -64,7 +65,17 @@ final class AgentDashboard
                 continue;
             }
             $date = CarbonImmutable::parse($closing['closed_at'], 'UTC')->setTimezone('Asia/Dushanbe')->format('Y-m-d');
+            if (! array_key_exists($date, $metrics['deals']['series'])) {
+                continue;
+            }
+            $knownAmounts = array_filter(array_column($participants, 'credit_minor'), fn ($amount) => $amount !== null);
+            $amount = $companyIncome ? $closing['company_income_minor'] : ($knownAmounts ? array_sum($knownAmounts) : null);
+            $missing = $companyIncome ? $amount === null : collect($participants)->contains(fn ($p) => $p['credit_minor'] === null);
+            $row = ['property_id' => $closing['property_id'], 'kind' => $closing['kind'], 'closed_at' => $closing['closed_at'],
+                'amount_minor' => $amount, 'amount_incomplete' => $missing];
+            $details['revenue'][] = $row;
             if ($closing['kind'] !== 'sale' || collect($participants)->contains('agent_id', $closing['closing_agent_id'])) {
+                $details['deals'][] = $row;
                 $add('deals', $date);
             }
             if ($companyIncome) {
@@ -155,6 +166,10 @@ final class AgentDashboard
         foreach ($metrics as &$metric) {
             if ($metric['status'] === 'unavailable') {
                 $metric['value'] = null;
+            }
+            if (isset($details[$metric['key']])) {
+                $metric['listings'] = collect($details[$metric['key']])->sortByDesc('closed_at')->values()->all();
+                $metric['amount_label'] = $definitions['revenue']['label'];
             }
             $metric['series'] = array_map(fn ($date, $value) => ['date' => $date, 'value' => $metric['status'] === 'unavailable' ? null : $value], array_keys($metric['series']), $metric['series']);
         }
