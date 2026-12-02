@@ -126,6 +126,41 @@ Schema::create('settings', function (Blueprint $t) {
         ], $changes)));
     }
 
+    public function test_empty_amount_roster_uses_default_split_and_repair_is_idempotent(): void
+    {
+        $seller = $this->user('agent', 2);
+        $property = $this->property(['sale_user_id' => $seller->id,
+            'received_commission_amount' => 36960, 'received_commission_currency' => 'TJS',
+            'company_commission_amount' => 18480, 'company_commission_currency' => 'TJS',
+            'sale_commission_policy' => json_encode(SaleCommissionPolicy::DEFAULTS),
+            'sale_commission_participants' => json_encode([['agent_id' => $this->agent->id, 'commission_amount' => null]])]);
+        DB::table('properties')->where('id', $property->id)->update([
+            'sale_commission_policy' => json_encode(SaleCommissionPolicy::DEFAULTS),
+            'sale_commission_participants' => json_encode([['agent_id' => $this->agent->id, 'commission_amount' => null]]),
+        ]);
+        $property->refresh();
+        $policy = app(SaleCommissionPolicy::class);
+        self::assertSame([], $policy->manualParticipants($property));
+        self::assertEquals([9240, 9240], array_column($policy->calculate($property)['participant_commissions'], 'amount'));
+        $migration = require database_path('migrations/2026_12_02_180000_restore_unallocated_sale_commissions.php');
+        $migration->up();
+        $property->refresh();
+        self::assertEquals(36960, $property->received_commission_amount);
+        self::assertEquals(18480, $property->company_commission_amount);
+        self::assertEquals([9240, 9240], DB::table('property_agent_sales')->where('property_id', $property->id)->pluck('agent_commission_amount')->all());
+        $facts = DB::table('kpi_result_facts')->count();
+        $migration->up();
+        self::assertSame($facts, DB::table('kpi_result_facts')->count());
+        $property->sale_user_id = $this->agent->id;
+        self::assertEquals([18480], array_column($policy->calculate($property)['participant_commissions'], 'amount'));
+        $property->sale_commission_participants = json_encode([['agent_id' => $seller->id, 'commission_amount' => 0], ['agent_id' => $this->agent->id, 'commission_amount' => null]]);
+        self::assertCount(2, $policy->manualParticipants($property));
+        $manual = $property->sale_commission_participants;
+        DB::table('properties')->where('id', $property->id)->update(['sale_commission_participants' => $manual]);
+        $migration->up();
+        self::assertSame($manual, $property->fresh()->sale_commission_participants);
+    }
+
     public function test_migration_preserves_actual_fee_and_appends_auditable_financial_revision(): void
     {
         $migration = require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php');
