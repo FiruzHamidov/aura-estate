@@ -27,11 +27,13 @@ class PropertyObserver
 
     public function saved(Property $property): void
     {
+        app(\App\Services\SaleCommissionPolicy::class)->syncParticipants($property);
         app(\App\Services\Crm\OwnerCallService::class)->sync($property);
     }
 
     public function saving(Property $property): void
     {
+        app(\App\Services\SaleCommissionPolicy::class)->prepare($property);
         if (
             Schema::hasTable('districts')
             && Schema::hasColumn('properties', 'district_id')

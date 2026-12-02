@@ -1,0 +1,123 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Property;
+use App\Models\Setting;
+use App\Services\Kpi\ResultAmount;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+
+/** Split the received fee by configured weights; never invent revenue from the asking/closing price. */
+final class SaleCommissionPolicy
+{
+    public const KEY = 'sale_commission_policy';
+    public const DEFAULTS = ['total_percent' => 2, 'company_percent' => 1, 'listing_share_percent' => 50];
+
+    public function current(): array
+    {
+        $saved = Schema::hasTable('settings') ? Setting::find(self::KEY)?->value : null;
+        return array_replace(self::DEFAULTS, json_decode($saved ?? '{}', true) ?: []);
+    }
+
+    public function rates(object $property): array
+    {
+        $saved = $property->sale_commission_policy ?? null;
+        return is_array($saved) ? $saved : (json_decode($saved ?? 'null', true) ?? self::DEFAULTS);
+    }
+
+    public function calculate(object $property): array
+    {
+        $rates = $this->rates($property);
+        $total = ResultAmount::convert($property->received_commission_amount ?? null,
+            $property->received_commission_currency ?? null, 'TJS', $property->deal_fx_rate ?? null);
+        $percent = fn ($amount, $rate) => $amount === null ? null : BigDecimal::of((string) $amount)
+            ->multipliedBy((string) $rate)->dividedBy(100, 2, RoundingMode::HALF_UP)->toFloat();
+        $company = $total === null ? null : BigDecimal::of((string) $total)
+            ->multipliedBy((string) $rates['company_percent'])
+            ->dividedBy((string) $rates['total_percent'], 2, RoundingMode::HALF_UP)->toFloat();
+        $pool = $total === null ? null : round($total - $company, 2);
+        $attribution = app(SalesAttributionService::class);
+        $seller = $attribution->primarySellerId($property);
+        $owner = $attribution->listingAgentId($property);
+        $manual = $this->manualParticipants($property);
+        $participants = array_map(fn ($row) => ['user_id' => (int) $row['agent_id'],
+            'amount' => isset($row['commission_amount']) ? (float) $row['commission_amount'] : null, 'currency' => 'TJS'], $manual);
+        if ($manual === [] && $seller > 0) {
+            $ownerAmount = $owner > 0 && $owner !== $seller ? $percent($pool, $rates['listing_share_percent']) : 0;
+            $participants[] = ['user_id' => $seller, 'amount' => $pool === null ? null : round($pool - $ownerAmount, 2), 'currency' => 'TJS'];
+            if ($owner > 0 && $owner !== $seller) {
+                $participants[] = ['user_id' => $owner, 'amount' => $ownerAmount, 'currency' => 'TJS'];
+            }
+        }
+        return ['company_commission_amount' => $company, 'company_commission_currency' => 'TJS',
+            'participant_commissions' => $participants];
+    }
+
+    public function manualParticipants(object $property): array
+    {
+        $saved = $property->sale_commission_participants ?? null;
+        return is_array($saved) ? $saved : (json_decode($saved ?? 'null', true) ?? []);
+    }
+
+    public function validateParticipants(Property $property): void
+    {
+        $manual = $this->manualParticipants($property);
+        if ($manual === []) return;
+        $financials = $this->calculate($property);
+        $gross = ResultAmount::convert($property->received_commission_amount, $property->received_commission_currency, 'TJS', $property->deal_fx_rate);
+        if ($gross === null) {
+            throw ValidationException::withMessages(['deal_fx_rate' => 'Для проверки сумм участников укажите курс фактически полученной комиссии.']);
+        }
+        $expected = (int) round(($gross - $financials['company_commission_amount']) * 100);
+        $sum = 0;
+        foreach ($manual as $index => $row) {
+            if (! isset($row['commission_amount']) || ! is_numeric($row['commission_amount']) || $row['commission_amount'] < 0) {
+                throw ValidationException::withMessages(["agents.$index.commission_amount" => 'Укажите сумму участника в сомони.']);
+            }
+            $sum += (int) round($row['commission_amount'] * 100);
+        }
+        if ($sum !== $expected) {
+            throw ValidationException::withMessages(['agents' => 'Сумма вознаграждений участников должна составлять '.number_format($expected / 100, 2, '.', '').' TJS.']);
+        }
+    }
+
+    public function prepare(Property $property): void
+    {
+        if (! Schema::hasColumn('properties', 'sale_commission_policy')) return;
+        if ($property->moderation_status !== 'sold') {
+            if ($property->isDirty('moderation_status')) $property->sale_commission_policy = null;
+            return;
+        }
+        if (! $property->sale_commission_policy) {
+            // Legacy clients submit the full received fee under the old company field.
+            if ($property->received_commission_amount === null) {
+                $property->received_commission_amount = $property->company_commission_amount;
+                $property->received_commission_currency = $property->company_commission_currency;
+            }
+            $property->sale_commission_policy = json_encode($this->current(), JSON_THROW_ON_ERROR);
+        }
+        $financials = $this->calculate($property);
+        $property->company_commission_amount = $financials['company_commission_amount'];
+        $property->company_commission_currency = 'TJS';
+    }
+
+    public function syncParticipants(Property $property): void
+    {
+        if ($property->moderation_status !== 'sold' || ! $property->sale_commission_policy
+            || ! Schema::hasTable('property_agent_sales')) return;
+        $existing = $property->saleAgents()->get()->keyBy('id');
+        $seller = app(SalesAttributionService::class)->primarySellerId($property);
+        $manual = collect($this->manualParticipants($property))->keyBy('agent_id');
+        $payload = [];
+        foreach ($this->calculate($property)['participant_commissions'] as $row) {
+            $payload[$row['user_id']] = ['role' => $manual->get($row['user_id'])['role'] ?? ($row['user_id'] === $seller ? 'main' : 'assistant'),
+                'agent_commission_amount' => $row['amount'], 'agent_commission_currency' => 'TJS',
+                'agent_paid_at' => $manual->get($row['user_id'])['paid_at'] ?? $existing->get($row['user_id'])?->pivot?->agent_paid_at];
+        }
+        $property->saleAgents()->sync($payload);
+        $property->unsetRelation('saleAgents');
+    }
+}

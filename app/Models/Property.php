@@ -229,6 +229,8 @@ class Property extends Model
         'rental_contract_amount',
         'deal_fx_rate',
         'actual_sale_currency',
+        'received_commission_amount',
+        'received_commission_currency',
         'company_commission_amount',
         'company_commission_currency',
         'money_holder',

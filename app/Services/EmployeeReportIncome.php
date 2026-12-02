@@ -8,7 +8,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-/** Monetary attribution is independent of fractional KPI sale credits. */
+/** Income follows recipients; the sale count belongs only to the closing agent. */
 class EmployeeReportIncome
 {
     public const KEYS = ['company_income', 'agent_income'];

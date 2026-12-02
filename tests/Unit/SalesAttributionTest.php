@@ -12,10 +12,10 @@ class SalesAttributionTest extends TestCase
     {
         return [
             'own listing' => [['agent_id' => 1, 'sale_user_id' => 1], [1 => 1.0]],
-            'another agent sells' => [['agent_id' => 1, 'sale_user_id' => 2], [2 => 0.5, 1 => 0.5]],
-            'explicit seller wins' => [['agent_id' => 1, 'sale_user_id' => 2, 'sale_agent_id' => 3], [3 => 0.5, 1 => 0.5]],
-            'assigned agent wins over creator' => [['agent_id' => 1, 'created_by' => 3, 'sale_user_id' => 2], [2 => 0.5, 1 => 0.5]],
-            'legacy creator' => [['created_by' => 1, 'sale_user_id' => 2], [2 => 0.5, 1 => 0.5]],
+            'another agent sells' => [['agent_id' => 1, 'sale_user_id' => 2], [2 => 1.0]],
+            'explicit seller wins' => [['agent_id' => 1, 'sale_user_id' => 2, 'sale_agent_id' => 3], [3 => 1.0]],
+            'assigned agent wins over creator' => [['agent_id' => 1, 'created_by' => 3, 'sale_user_id' => 2], [2 => 1.0]],
+            'legacy creator' => [['created_by' => 1, 'sale_user_id' => 2], [2 => 1.0]],
             'no owner' => [['sale_user_id' => 2], [2 => 1.0]],
             'no seller' => [['agent_id' => 1], [1 => 1.0]],
             'rental unchanged' => [['moderation_status' => 'rented', 'agent_id' => 1, 'sale_user_id' => 2], [2 => 1.0]],

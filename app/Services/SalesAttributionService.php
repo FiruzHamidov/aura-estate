@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
 
 class SalesAttributionService
 {
-    public const SHARED_SALE_NOTE = 'Совместная продажа: агенту объекта и продавшему агенту засчитано по 0,5 в KPI.';
+    public const SHARED_SALE_NOTE = 'Продажа целиком засчитывается продавцу. Доход агентов распределяется между продавцом и агентом объявления по ставкам сделки.';
 
     /** The assigned listing agent, with the creator as a legacy fallback. */
     public function listingAgentId(object $property): int
@@ -30,16 +30,7 @@ class SalesAttributionService
     /** KPI counts are separate from inventory ownership and monetary attribution. */
     public function kpiCreditsByProperty(Collection $properties): array
     {
-        $credits = $this->creditsByProperty($properties);
-        foreach ($properties as $property) {
-            $seller = $this->primarySellerId($property);
-            $owner = $this->listingAgentId($property);
-            if (($property->moderation_status ?? null) === 'sold' && $seller > 0 && $owner > 0 && $owner !== $seller) {
-                $credits[(int) $property->id] = [$seller => 0.5, $owner => 0.5];
-            }
-        }
-
-        return $credits;
+        return $this->creditsByProperty($properties);
     }
 
     /** Columns required to resolve the same seller in SQL and in PHP. */

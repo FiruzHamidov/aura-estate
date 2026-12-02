@@ -45,6 +45,10 @@ final class ListingPerformance
             $members = $participants->get($property->id, collect());
             $listingAgentId = $attribution->listingAgentId($property);
             $closingAgentId = $attribution->primarySellerId($property);
+            if ($property->moderation_status === 'sold' && $closingAgentId > 0 && $members->isNotEmpty() && ! $members->contains('agent_id', $closingAgentId)) {
+                // A seller can close the deal without receiving part of the manual payout.
+                $members = $members->push((object) ['agent_id' => $closingAgentId, 'role' => 'main', 'agent_commission_amount' => 0]);
+            }
             if (in_array($category, ['listing', 'closing'], true)) {
                 $agentId = $category === 'listing' ? $listingAgentId : $closingAgentId;
                 $members = $members->where('agent_id', $agentId);

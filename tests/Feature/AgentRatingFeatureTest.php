@@ -214,12 +214,15 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertJsonPath('summary.score_minor', 280000)->assertJsonPath('summary.deal_count', 1)
             ->assertJsonPath('summary.agent_count', 2)->assertJsonPath('rows.0.agent_id', $this->agent->id)
             ->assertJsonPath('rows.1.agent_id', $helper->id)->assertJsonPath('rows.1.score_minor', 80000)
+            ->assertJsonPath('rows.0.deal_count', 1)->assertJsonPath('rows.1.deal_count', 0)
             ->assertJsonPath('show_personal_result', false);
         $this->getJson('/api/agent-ratings/'.$helper->id.'/breakdown?snapshot_id='.$response->json('snapshot_id'))
             ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.role', 'assistant')
-            ->assertJsonPath('total_minor', 80000);
+            ->assertJsonPath('total_minor', 80000)->assertJsonPath('rows.0.counts_as_deal', false);
+        $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$response->json('snapshot_id'))
+            ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.counts_as_deal', true);
         $this->getJson('/api/agent-ratings/rules?version='.$response->json('rules_version'))
-            ->assertOk()->assertJsonPath('version', 'aura-listing-attribution-tjs-v5');
+            ->assertOk()->assertJsonPath('version', 'aura-sale-commission-v6');
         self::assertSame(0, DB::table('agent_rating_sources')->count());
         self::assertSame(0, DB::table('agent_rating_approvals')->count());
     }
@@ -232,11 +235,11 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonCount(1, 'rows')
             ->assertJsonPath('rows.0.agent_id', $participant->id)->assertJsonPath('rows.0.score_minor', 123456);
         Sanctum::actingAs($this->agent);
-        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('me.deal_count', 0);
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('me.deal_count', 1);
         Sanctum::actingAs($participant);
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
         self::assertSame(123456, $metrics['revenue']['value']);
-        self::assertSame(1, $metrics['deals']['value']);
+        self::assertSame(0, $metrics['deals']['value']);
         self::assertSame(123456, array_sum(array_column($metrics['revenue']['series'], 'value')));
     }
 
@@ -250,11 +253,11 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->participant($rent, $helper, '50', 'assistant');
         foreach (['main' => 100000, 'partner' => 20000, 'assistant' => 5000, 'rental' => 5000] as $category => $score) {
             $this->getJson('/api/agent-ratings?month=2026-11&category='.$category)->assertOk()
-                ->assertJsonPath('summary.score_minor', $score)->assertJsonPath('summary.deal_count', 1);
+                ->assertJsonPath('summary.score_minor', $score)->assertJsonPath('summary.deal_count', in_array($category, ['partner', 'listing'], true) ? 0 : 1);
         }
         Sanctum::actingAs($helper);
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
-            ->assertJsonPath('me.score_minor', 25000)->assertJsonPath('me.deal_count', 2)->assertJsonPath('me.rank', 2);
+            ->assertJsonPath('me.score_minor', 25000)->assertJsonPath('me.deal_count', 1)->assertJsonPath('me.rank', 2);
         $this->getJson('/api/agent-ratings?month=2026-11&scope=all')->assertForbidden();
         $this->getJson('/api/agent-ratings?month=2026-11&scope=branch:999')->assertForbidden();
     }
@@ -272,7 +275,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         foreach (['listing' => [$this->agent->id, 10000], 'closing' => [$seller->id, 20000], 'rental' => [$this->agent->id, 40000]] as $category => [$id, $amount]) {
             $this->getJson('/api/agent-ratings?month=2026-11&category='.$category)->assertOk()
                 ->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.agent_id', $id)
-                ->assertJsonPath('summary.score_minor', $amount)->assertJsonPath('summary.deal_count', 1);
+                ->assertJsonPath('summary.score_minor', $amount)->assertJsonPath('summary.deal_count', in_array($category, ['partner', 'listing'], true) ? 0 : 1);
         }
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
             ->assertJsonPath('summary.score_minor', 100000)->assertJsonPath('summary.deal_count', 2);
@@ -533,7 +536,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         self::assertCount(17, $result['rows']);
         self::assertSame([15, 15, 15], array_column(array_slice($result['rows'], 14), 'rank'));
         self::assertSame(17, $result['total_ranked']);
-        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$result['snapshot_id'])->assertOk()->assertJsonCount(18, 'rows');
+        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$result['snapshot_id'])->assertOk()->assertJsonCount(19, 'rows');
     }
 
     public function test_snapshot_access_revocation_and_peer_financial_details_remain_protected(): void

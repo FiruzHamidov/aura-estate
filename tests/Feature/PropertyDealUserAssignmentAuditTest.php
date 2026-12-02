@@ -606,6 +606,58 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         return [$actor, $property];
     }
 
+    public function test_actual_received_fee_is_split_once_and_new_clients_can_correct_it(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_11_05_140000_create_kpi_result_goals_and_facts.php'))->up();
+        (require database_path('migrations/2026_11_07_150000_add_kpi_amount_bases.php'))->up();
+        (require database_path('migrations/2026_11_26_120000_add_sale_credits_to_kpi_result_facts.php'))->up();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $seller = $this->makeUser($actor->role, $actor->branch_id, 'closing-agent');
+        Property::setEventDispatcher(app('events'));
+        $payload = $this->salePayload(['version' => 1, 'actual_sale_price' => 1100000,
+            'actual_sale_currency' => 'TJS', 'sale_user_id' => $seller->id,
+            'company_commission_amount' => 20000, 'company_commission_currency' => 'TJS']);
+        $this->postJson('/api/properties/'.$property->id.'/deal', $payload)->assertOk();
+        $property->refresh();
+        $this->assertEquals(20000, $property->received_commission_amount);
+        $this->assertEquals(10000, $property->company_commission_amount);
+        foreach ([$actor, $seller] as $person) {
+            $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id,
+                'agent_id' => $person->id, 'agent_commission_amount' => 5000]);
+        }
+        $facts = app(\App\Services\Kpi\ResultFactService::class);
+        $this->assertEquals(20000, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        // Old clients echo the net company share. It must not be split for a second time.
+        $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($payload, [
+            'version' => 2, 'company_commission_amount' => 10000, 'status_comment' => 'Details corrected',
+        ]))->assertOk();
+        $this->assertEquals(20000, $property->fresh()->received_commission_amount);
+        $this->assertEquals(10000, $property->fresh()->company_commission_amount);
+        $corrected = array_replace($payload, ['version' => 3, 'received_commission_amount' => 18000,
+            'received_commission_currency' => 'TJS']);
+        unset($corrected['company_commission_amount'], $corrected['company_commission_currency']);
+        $this->postJson('/api/properties/'.$property->id.'/deal', $corrected)->assertOk();
+        $this->assertEquals(9000, $property->fresh()->company_commission_amount);
+        $this->assertEquals(18000, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        $this->assertSame(1, $facts->currentQuery()->count());
+        $participants = [['agent_id' => $actor->id, 'commission_amount' => 3000],
+            ['agent_id' => $seller->id, 'commission_amount' => 6000]];
+        $manual = array_replace($corrected, ['version' => 4, 'agents' => $participants]);
+        $this->postJson('/api/properties/'.$property->id.'/deal', $manual)->assertOk();
+        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $actor->id, 'agent_commission_amount' => 3000]);
+        $participants[1]['commission_amount'] = 5999;
+        $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($manual, ['version' => 5, 'agents' => $participants]))
+            ->assertUnprocessable()->assertJsonPath('details.errors.agents.0', 'Сумма вознаграждений участников должна составлять 9000.00 TJS.');
+        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 6000]);
+        // Omission preserves manual allocation, empty list explicitly returns to automatic allocation.
+        $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($corrected, ['version' => 5]))->assertOk();
+        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 6000]);
+        $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($corrected, ['version' => 6, 'agents' => []]))->assertOk();
+        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 4500]);
+
+    }
+
     public function test_saving_rental_deal_records_kpi_fact_and_corrections_without_double_counting(): void
     {
         [$actor, $property] = $this->workflowFixture();

@@ -6,13 +6,14 @@ use App\Models\Property;
 use App\Models\PropertyOwnerCall;
 use App\Services\Crm\OwnerCallAccess;
 use App\Services\Crm\OwnerCallService;
+use App\Services\PublicPropertyPresenter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 final class OwnerCallController extends Controller
 {
-    public function __construct(private readonly OwnerCallAccess $access, private readonly OwnerCallService $calls) {}
+    public function __construct(private readonly OwnerCallAccess $access, private readonly OwnerCallService $calls, private readonly PublicPropertyPresenter $properties) {}
 
     public function index(Request $request)
     {
@@ -22,7 +23,7 @@ final class OwnerCallController extends Controller
             'status' => ['nullable', Rule::in(['overdue', 'new_assignment', 'current'])],
             'per_page' => 'nullable|integer|min:1|max:100',
         ]);
-        $query = $this->access->scope(Property::query(), $request->user())
+        $query = $this->access->scope(Property::query()->with($this->properties->relations()), $request->user())
             ->join('property_call_controls as controls', 'controls.property_id', '=', 'properties.id')
             ->where('controls.active', true)->select('properties.*')
             ->when($data['property_id'] ?? null, fn ($q, $id) => $q->where('properties.id', $id));
@@ -36,12 +37,18 @@ final class OwnerCallController extends Controller
             $query->where('controls.due_at', '>', now())->where('controls.new_assignment', false);
         }
         $page = $query->orderBy('controls.due_at')->orderBy('properties.id')->paginate($data['per_page'] ?? 20);
-        $page->through(fn (Property $property) => [
-            'id' => $property->id, 'title' => $property->title,
-            'owner_name' => $property->owner_name, 'owner_phone' => $property->owner_phone,
-            'responsible_agent_id' => $property->agent_id ?: $property->created_by,
-            'control' => $this->calls->present($property, $request->user()),
-        ]);
+        $controls = $this->calls->forProperties($page->getCollection(), $request->user());
+        $page->through(function (Property $property) use ($controls): array {
+            $control = $controls[$property->id] ?? null;
+
+            return [
+                'id' => $property->id, 'title' => $property->title,
+                'owner_name' => $property->owner_name, 'owner_phone' => $property->owner_phone,
+                'responsible_agent_id' => $property->agent_id ?: $property->created_by,
+                'control' => $control,
+                'property' => [...$this->properties->presentCard($property), 'owner_call_control' => $control],
+            ];
+        });
 
         return response()->json($page);
     }
