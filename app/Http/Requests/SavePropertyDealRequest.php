@@ -64,6 +64,7 @@ class SavePropertyDealRequest extends FormRequest
              * 🟢 ЭТАП: ФИНАЛ СДЕЛКИ
              * =========================
              */
+            'sold_at' => ['sometimes', 'required', 'date_format:Y-m-d', 'before_or_equal:'.now('Asia/Dushanbe')->toDateString(), Rule::prohibitedIf(fn () => ! in_array($this->input('deal_status'), ['sold', 'sold_by_owner', 'rented'], true))],
             'actual_sale_price' => 'required_if:deal_status,sold,rented|numeric|min:0.01',
             'actual_sale_currency' => 'required_if:deal_status,sold,rented|in:TJS,USD',
             'rental_monthly_amount' => 'nullable|numeric|min:0.01|max:999999999999.99|decimal:0,2',
@@ -95,6 +96,6 @@ class SavePropertyDealRequest extends FormRequest
 
     public function messages(): array
     {
-        return ['deal_fx_rate.between' => 'Проверьте курс: укажите количество сомони за 1 USD от '.DealExchangeRate::MIN.' до '.DealExchangeRate::MAX.'. Не указывайте сумму сделки или курс за 100 USD.'];
+        return ['sold_at.before_or_equal' => 'Дата продажи не может быть в будущем.', 'sold_at.date_format' => 'Укажите корректную дату сделки.', 'sold_at.required' => 'Укажите дату сделки.', 'deal_fx_rate.between' => 'Проверьте курс: укажите количество сомони за 1 USD от '.DealExchangeRate::MIN.' до '.DealExchangeRate::MAX.'. Не указывайте сумму сделки или курс за 100 USD.'];
     }
 }

@@ -799,6 +799,24 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertSame('pending', $property->fresh()->publication_status);
     }
 
+    public function test_explicit_sale_date_is_saved_corrected_and_validated(): void
+    {
+        [, $property] = $this->workflowFixture();
+        config(['app.timezone' => 'UTC']);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-02 10:00:00', 'UTC'));
+        $url = '/api/properties/'.$property->id.'/deal';
+        $this->postJson($url, $this->salePayload(['version' => 1, 'sold_at' => '2026-11-30']))->assertOk();
+        $this->assertSame('2026-11-29 19:00:00', $property->fresh()->getRawOriginal('sold_at'));
+        $this->postJson($url, $this->salePayload(['version' => 2, 'sold_at' => '2026-12-01']))->assertOk();
+        $this->assertSame('2026-11-30 19:00:00', $property->fresh()->getRawOriginal('sold_at'));
+        foreach (['2026-12-03', '2026-02-30', '', null] as $invalid) {
+            $this->postJson($url, $this->salePayload(['version' => 3, 'sold_at' => $invalid]))->assertUnprocessable()->assertJsonValidationErrors('sold_at', 'details.errors');
+        }
+        $this->postJson($url, ['version' => 3, 'deal_status' => 'available', 'sold_at' => '2026-12-01'])->assertUnprocessable()->assertJsonValidationErrors('sold_at', 'details.errors');
+        $this->assertSame('2026-11-30 19:00:00', $property->fresh()->getRawOriginal('sold_at'));
+        $this->travelBack();
+    }
+
     public function test_editing_closed_deals_preserves_sale_date_and_seller_and_checks_version(): void
     {
         [$actor, $property] = $this->workflowFixture();
