@@ -79,7 +79,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $p = \App\Models\Property::find($source->property_id);
         $p->company_commission_amount = 12000;
         app(ResultFactService::class)->record($p, (string) Str::uuid());
-        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('data_quality', 'partial')->assertJsonCount(0, 'rows');
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('data_quality', 'partial')->assertJsonPath('rows.0.rank', null);
         $p->moderation_status = 'approved';
         app(ResultFactService::class)->record($p, (string) Str::uuid());
         $p->moderation_status = 'rented';
@@ -219,7 +219,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.role', 'assistant')
             ->assertJsonPath('total_minor', 80000);
         $this->getJson('/api/agent-ratings/rules?version='.$response->json('rules_version'))
-            ->assertOk()->assertJsonPath('version', 'aura-listing-participants-tjs-v4');
+            ->assertOk()->assertJsonPath('version', 'aura-listing-attribution-tjs-v5');
         self::assertSame(0, DB::table('agent_rating_sources')->count());
         self::assertSame(0, DB::table('agent_rating_approvals')->count());
     }
@@ -257,6 +257,81 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertJsonPath('me.score_minor', 25000)->assertJsonPath('me.deal_count', 2)->assertJsonPath('me.rank', 2);
         $this->getJson('/api/agent-ratings?month=2026-11&scope=all')->assertForbidden();
         $this->getJson('/api/agent-ratings?month=2026-11&scope=branch:999')->assertForbidden();
+    }
+
+    public function test_listing_and_closing_tabs_follow_actual_attribution_not_participant_role(): void
+    {
+        $seller = $this->user('agent', 2);
+        $helper = $this->user('agent', 3);
+        $sale = $this->property(['sale_user_id' => $seller->id]);
+        $this->participant($sale, $this->agent, '100', 'partner');
+        $this->participant($sale, $seller, '200', 'assistant');
+        $this->participant($sale, $helper, '300', 'main');
+        $rent = $this->property(['moderation_status' => 'rented']);
+        $this->participant($rent, $this->agent, '400', 'main');
+        foreach (['listing' => [$this->agent->id, 10000], 'closing' => [$seller->id, 20000], 'rental' => [$this->agent->id, 40000]] as $category => [$id, $amount]) {
+            $this->getJson('/api/agent-ratings?month=2026-11&category='.$category)->assertOk()
+                ->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.agent_id', $id)
+                ->assertJsonPath('summary.score_minor', $amount)->assertJsonPath('summary.deal_count', 1);
+        }
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
+            ->assertJsonPath('summary.score_minor', 100000)->assertJsonPath('summary.deal_count', 2);
+    }
+
+    public function test_same_agent_on_both_sides_is_not_doubled_and_unknown_commission_stays_visible(): void
+    {
+        $sale = $this->property();
+        $this->participant($sale, $this->agent, '100');
+        foreach (['all', 'listing', 'closing'] as $category) {
+            $this->getJson('/api/agent-ratings?month=2026-11&category='.$category)->assertOk()
+                ->assertJsonPath('summary.score_minor', 10000)->assertJsonPath('summary.deal_count', 1);
+        }
+        DB::table('property_agent_sales')->delete();
+        $this->property(['sold_at' => null]);
+        foreach (['all', 'listing', 'closing', 'offices'] as $category) {
+            $response = $this->getJson('/api/agent-ratings?month=2026-11&category='.$category)->assertOk()
+                ->assertJsonPath('summary.missing_commission_count', 1)->assertJsonPath('period_incomplete_count', 1)
+                ->assertJsonPath('undated_count', 1)->assertJsonPath('summary.deal_count', 1)->assertJsonPath('total_ranked', 0);
+            $key = $category === 'offices' ? 'office_rows' : 'rows';
+            $response->assertJsonCount(1, $key)->assertJsonPath($key.'.0.rank', null)->assertJsonPath($key.'.0.missing_commission_count', 1);
+        }
+    }
+
+    public function test_offices_sum_commissions_but_deduplicate_deals_and_keep_snapshot_pagination(): void
+    {
+        $helper = $this->user('agent', 2);
+        $remote = $this->user('agent', 3);
+        DB::table('branches')->insert(['id' => 2, 'name' => 'Второй офис']);
+        $remote->forceFill(['branch_id' => 2])->save();
+        $sale = $this->property();
+        $this->participant($sale, $this->agent, '100');
+        $this->participant($sale, $helper, '50');
+        $this->participant($sale, $remote, '150');
+        $result = $this->getJson('/api/agent-ratings?month=2026-11&category=offices')->assertOk()
+            ->assertJsonCount(0, 'rows')->assertJsonCount(2, 'office_rows')->assertJsonPath('show_personal_result', false)
+            ->assertJsonPath('summary.score_minor', 30000)->assertJsonPath('summary.deal_count', 1)->assertJsonPath('summary.agent_count', 3)
+            ->assertJsonPath('office_rows.0.score_minor', 15000)->assertJsonPath('office_rows.0.deal_count', 1)
+            ->assertJsonPath('office_rows.0.agent_count', 2)->assertJsonPath('office_rows.0.rank', 1)
+            ->assertJsonPath('office_rows.1.rank', 1)->assertJsonPath('office_rows.1.shared_rank', true);
+        DB::table('property_agent_sales')->update(['agent_commission_amount' => 999]);
+        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$result->json('snapshot_id'))->assertOk()
+            ->assertJsonPath('office_rows.0.score_minor', 15000)->assertJsonCount(2, 'office_rows');
+        $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$result->json('snapshot_id'))->assertNotFound();
+    }
+
+    public function test_office_totals_respect_group_and_branch_access(): void
+    {
+        $helper = $this->user('agent', 2);
+        $sale = $this->property();
+        $this->participant($sale, $this->agent, '100');
+        $this->participant($sale, $helper, '500');
+        $this->agent->role->forceFill(['permissions' => ['agent_rating.view', 'agent_rating.scope.group', 'agent_rating.scope.own']])->save();
+        $this->agent->unsetRelation('role');
+        Sanctum::actingAs($this->agent);
+        $this->getJson('/api/agent-ratings?month=2026-11&category=offices&scope=group:1')->assertOk()
+            ->assertJsonCount(1, 'office_rows')->assertJsonPath('office_rows.0.score_minor', 10000)->assertJsonPath('office_rows.0.agent_count', 1);
+        $this->getJson('/api/agent-ratings?month=2026-11&category=offices&scope=all')->assertForbidden();
+        $this->getJson('/api/agent-ratings?month=2026-11&category=offices&scope=own')->assertForbidden();
     }
 
     public function test_missing_commissions_do_not_hide_closings_and_somoni_needs_no_rate(): void
