@@ -255,7 +255,11 @@ class OwnerCallControlTest extends TestCase
         $a = $this->agent();
         $b = $this->agent();
         $p = $this->property($a);
-        $this->actingAs($a)->getJson('/api/crm/owner-calls')->assertOk()->assertJsonPath('data.0.id', $p->id);
+        $this->actingAs($a)->getJson('/api/crm/owner-calls')->assertOk()->assertJsonPath('data.0.id', $p->id)
+            ->assertJsonPath('data.0.property.id', $p->id)
+            ->assertJsonPath('data.0.property.responsible_agent.name', $a->name)
+            ->assertJsonPath('data.0.property.owner_call_control.status', 'current')
+            ->assertJsonMissingPath('data.0.property.owner_phone');
         $this->actingAs($b)->getJson('/api/crm/owner-calls')->assertOk()->assertJsonCount(0, 'data');
         $this->getJson('/api/crm/owner-calls/'.$p->id.'/history')->assertForbidden();
         $payload = ['request_id' => (string) Str::uuid(), 'responsible_agent_id' => $a->id,
