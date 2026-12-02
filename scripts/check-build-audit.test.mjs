@@ -12,9 +12,9 @@ const fixture = () => ({ auditReportVersion: 2, metadata: { vulnerabilities: { i
   vite: { severity: 'high', nodes: ['node_modules/vite'], via: ['tinyglobby'] },
 } });
 
-test('permits only the known build copies and their transitive findings during the exception window', () => {
-  assert.deepEqual(evaluateBuildAudit(fixture(), lock, now).blocked, []);
-  assert.equal(evaluateBuildAudit(fixture(), lock, now).waived.length, 3);
+test('does not extend the previous exception to the refreshed lockfile', () => {
+  assert.deepEqual(evaluateBuildAudit(fixture(), lock, now).blocked, ['picomatch', 'tinyglobby', 'vite']);
+  assert.equal(evaluateBuildAudit(fixture(), lock, now).waived.length, 0);
 });
 test('expires automatically on November 25', () => {
   assert.equal(evaluateBuildAudit(fixture(), lock, Date.parse('2026-11-25T00:00:00Z')).blocked.length, 3);
@@ -25,7 +25,7 @@ test('does not waive another advisory on the same package', () => {
 });
 test('does not waive runtime package paths', () => {
   const report = fixture(); report.vulnerabilities.vite.nodes = ['node_modules/leaflet'];
-  assert.deepEqual(evaluateBuildAudit(report, lock, now).blocked, ['vite']);
+  assert.deepEqual(evaluateBuildAudit(report, lock, now).blocked, ['picomatch', 'tinyglobby', 'vite']);
 });
 test('does not waive new lockfiles or new copies', () => {
   assert.equal(evaluateBuildAudit(fixture(), Buffer.concat([lock, Buffer.from('\n')]), now).blocked.length, 3);
@@ -43,4 +43,11 @@ test('a clean audit still passes after the exception expires', () => {
   const report = fixture(); report.vulnerabilities = {}; report.metadata.vulnerabilities.high = 0;
   assert.deepEqual(evaluateBuildAudit(report, lock, expires()), { waived: [], blocked: [] });
   function expires() { return Date.parse('2026-12-01T00:00:00Z'); }
+});
+
+test('tar advisories remain blocked after the dependency upgrade', () => {
+  const report = { auditReportVersion: 2, metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 1, critical: 0 } }, vulnerabilities: {
+    tar: { severity: 'high', nodes: ['node_modules/tar'], via: [{ name: 'tar', url: 'https://github.com/advisories/GHSA-7c32-79xj-j3jp' }] },
+  } };
+  assert.deepEqual(evaluateBuildAudit(report, lock), { waived: [], blocked: ['tar'] });
 });
