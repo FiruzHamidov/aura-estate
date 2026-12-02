@@ -222,7 +222,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$response->json('snapshot_id'))
             ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.counts_as_deal', true);
         $this->getJson('/api/agent-ratings/rules?version='.$response->json('rules_version'))
-            ->assertOk()->assertJsonPath('version', 'aura-sale-commission-v6');
+            ->assertOk()->assertJsonPath('version', 'aura-company-summary-v7');
         self::assertSame(0, DB::table('agent_rating_sources')->count());
         self::assertSame(0, DB::table('agent_rating_approvals')->count());
     }
@@ -379,10 +379,12 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$result->json('snapshot_id'))
             ->assertOk()->assertJsonPath('total_minor', 40100)
             ->assertJsonPath('rows.0.credit_minor', 10025)->assertJsonPath('rows.0.currency', 'TJS');
+        Sanctum::actingAs($this->agent);
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
         self::assertSame(40100, $metrics['revenue']['value']);
         self::assertSame('complete', $metrics['revenue']['status']);
         self::assertSame(40100, array_sum(array_column($metrics['revenue']['series'], 'value')));
+        Sanctum::actingAs($this->admin);
         DB::table('properties')->where('id', $property->id)->update(['deal_fx_rate' => '10']);
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('summary.score_minor', 40100);
     }
@@ -486,17 +488,41 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('summary.deal_count', 0);
     }
 
+    public function test_admin_company_summary_is_independent_of_missing_participant_payouts(): void
+    {
+        $p = $this->property(['company_commission_amount' => 18480, 'company_commission_currency' => 'TJS']);
+        $this->participant($p, $this->agent, null);
+        $this->participant($p, $this->user('agent', 2), null, 'assistant');
+        foreach ([$this->admin, $this->confirmer] as $actor) {
+            Sanctum::actingAs($actor);
+            $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
+                ->assertJsonPath('summary.income_basis', 'company')
+                ->assertJsonPath('summary.company_income_minor', 1848000)
+                ->assertJsonPath('summary.missing_company_income_count', 0)
+                ->assertJsonPath('summary.score_minor', 0);
+            $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
+            self::assertSame(1848000, $metrics['revenue']['value']);
+            self::assertSame('complete', $metrics['revenue']['status']);
+        }
+        DB::table('properties')->where('id', $p->id)->update(['company_commission_amount' => null]);
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
+            ->assertJsonPath('summary.missing_company_income_count', 1);
+        Sanctum::actingAs($this->agent);
+        $this->getJson('/api/agent-ratings?month=2026-11&scope=own')->assertForbidden();
+    }
+
     public function test_company_dashboard_and_agent_dashboard_use_consistent_listing_counts(): void
     {
         $helper = $this->user('agent', 2);
-        $p = $this->property();
+        $p = $this->property(['company_commission_amount' => 18480, 'company_commission_currency' => 'TJS']);
         DB::table('properties')->where('id', $p->id)->update(['created_at' => '2026-11-04 12:00:00']);
         $this->participant($p, $this->agent, '100');
         $this->participant($p, $helper, '50', 'assistant');
         $response = $this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()
             ->assertJsonPath('scope', 'all')->assertJsonPath('scope_label', 'Вся компания')->assertJsonCount(0, 'goals');
         $metrics = collect($response->json('metrics'))->keyBy('key');
-        self::assertSame(15000, $metrics['revenue']['value']);
+        self::assertSame(1848000, $metrics['revenue']['value']);
+        self::assertSame('Доход компании', $metrics['revenue']['label']);
         self::assertSame(1, $metrics['deals']['value']);
         self::assertSame(1, $metrics['objects']['value']);
         foreach ($metrics as $metric) {
