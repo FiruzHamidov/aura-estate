@@ -175,6 +175,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
     })
     ->withSchedule(function (Schedule $schedule) {
+        $schedule->command('properties:process-owner-calls')->everyMinute()->withoutOverlapping();
         $schedule->command('agent-ratings:sync')->everyMinute()->withoutOverlapping();
         $schedule->command('sms:dispatch-campaigns')->everyMinute()->withoutOverlapping();
         $schedule->command('motivation:refresh')->everyFiveMinutes()->withoutOverlapping();
