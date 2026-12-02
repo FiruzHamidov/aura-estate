@@ -17,6 +17,7 @@ final class AgentDashboard
     {
         abort_unless($actor->hasPermission('kpi.reports.view'), 403);
         $overview = $actor->hasPermission('agent_rating.scope.all') && ! $actor->usesAssignedGroupScope();
+        $companyIncome = $overview && in_array($actor->role?->slug, ['admin', 'superadmin'], true);
         $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
         $next = $start->addMonth();
         $now = CarbonImmutable::now('Asia/Dushanbe');
@@ -34,6 +35,10 @@ final class AgentDashboard
             'objects' => ['label' => 'Новые объекты', 'unit' => 'count', 'method' => 'Созданные за период неудалённые объекты, закреплённые за агентом. Это события создания, а не остаток объектов в продаже.'],
             'contracts' => ['label' => 'Подписанные эксклюзивы', 'unit' => 'count', 'method' => 'Эксклюзивные договоры объектов агента с датой подписания в периоде. Это подписанные договоры, а не активные на сегодня.'],
         ];
+        if ($companyIncome) {
+            $definitions['revenue']['label'] = 'Доход компании';
+            $definitions['revenue']['method'] = 'Доход компании по закрытым сделкам, один раз на объект. Выплаты участникам не входят. Архив публикации не отменяет продажу. Незаполненный доход компании отмечается отдельно.';
+        }
         $metrics = [];
         foreach ($definitions as $key => $definition) {
             $metrics[$key] = $definition + ['key' => $key, 'value' => 0, 'status' => 'complete', 'comparison' => null, 'series' => array_fill_keys($days, 0)];
@@ -61,6 +66,11 @@ final class AgentDashboard
             $date = CarbonImmutable::parse($closing['closed_at'], 'UTC')->setTimezone('Asia/Dushanbe')->format('Y-m-d');
             if ($closing['kind'] !== 'sale' || collect($participants)->contains('agent_id', $closing['closing_agent_id'])) {
                 $add('deals', $date);
+            }
+            if ($companyIncome) {
+                if ($closing['company_income_minor'] === null) $metrics['revenue']['status'] = 'partial';
+                else $add('revenue', $date, $closing['company_income_minor']);
+                continue;
             }
             foreach ($participants as $participant) {
                 if ($participant['credit_minor'] === null) {

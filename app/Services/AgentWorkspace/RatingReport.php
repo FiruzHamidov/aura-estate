@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 final class RatingReport
 {
-    public const VERSION = 'aura-sale-commission-v6';
+    public const VERSION = 'aura-company-summary-v7';
 
     public function __construct(private RatingAccess $access, private ListingPerformance $listings) {}
 
@@ -22,6 +22,7 @@ final class RatingReport
             $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
             $now = CarbonImmutable::now('Asia/Dushanbe');
             $asOf = $now->utc()->toIso8601String();
+            $companyIncomes = [];
             $agents = [];
             $offices = [];
             $details = [];
@@ -44,6 +45,7 @@ final class RatingReport
 
                         continue;
                     }
+                    $companyIncomes[$closing['property_id']] = $closing['company_income_minor'];
                     if ($participant['credit_minor'] === null) {
                         $periodIncomplete[$closing['property_id']] = true;
                     }
@@ -138,6 +140,11 @@ final class RatingReport
             if ($overview) {
                 $summary = ['score_minor' => array_sum(array_column($rows, 'score_minor')), 'deal_count' => count($visibleTransactions),
                     'agent_count' => count($rows), 'office_count' => count($officeRows), 'missing_commission_count' => array_sum(array_column($rows, 'missing_commission_count')), 'recorded_unranked_minor' => 0, 'recorded_unranked_count' => 0];
+            }
+            if ($summary !== null && in_array($actor->role?->slug, ['admin', 'superadmin'], true)) {
+                $summary['income_basis'] = 'company';
+                $summary['company_income_minor'] = array_sum($companyIncomes);
+                $summary['missing_company_income_count'] = count(array_filter($companyIncomes, fn ($value) => $value === null));
             }
             $payload = ['snapshot_id' => (string) Str::uuid(), 'rules_version' => self::VERSION, 'period' => $month,
                 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'scope' => $scope, 'scopes' => $this->access->scopes($actor),

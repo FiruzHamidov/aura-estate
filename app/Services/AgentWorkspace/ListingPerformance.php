@@ -31,7 +31,7 @@ final class ListingPerformance
         }
         BranchVisibility::records($query, 'properties');
         $columns = array_intersect(['id', 'agent_id', 'created_by', 'sale_agent_id', 'sale_user_id',
-            'moderation_status', 'sold_at', 'deal_fx_rate'], Schema::getColumnListing('properties'));
+            'moderation_status', 'sold_at', 'deal_fx_rate', 'company_commission_amount', 'company_commission_currency'], Schema::getColumnListing('properties'));
         $properties = $query->get(array_values($columns));
         $participants = Schema::hasTable('property_agent_sales')
             ? DB::table('property_agent_sales')->whereIn('property_id', $properties->pluck('id'))->orderBy('id')->get()->groupBy('property_id')
@@ -78,6 +78,7 @@ final class ListingPerformance
                 'listing_agent_id' => $listingAgentId, 'closing_agent_id' => $closingAgentId,
                 'kind' => $property->moderation_status === 'sold' ? 'sale' : 'rental',
                 'closed_at' => $property->sold_at ? CarbonImmutable::parse($property->sold_at, $zone)->utc()->toDateTimeString() : null,
+                'company_income_minor' => $this->commissionMinor(\App\Services\Kpi\ResultAmount::convert($property->company_commission_amount ?? null, $property->company_commission_currency ?? null, 'TJS', $property->deal_fx_rate ?? null)),
                 'fx_rate' => isset($property->deal_fx_rate) ? (string) $property->deal_fx_rate : null, 'participants' => $rows];
         });
     }

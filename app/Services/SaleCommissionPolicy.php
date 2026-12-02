@@ -59,7 +59,10 @@ final class SaleCommissionPolicy
     public function manualParticipants(object $property): array
     {
         $saved = $property->sale_commission_participants ?? null;
-        return is_array($saved) ? $saved : (json_decode($saved ?? 'null', true) ?? []);
+        $rows = is_array($saved) ? $saved : (json_decode($saved ?? 'null', true) ?? []);
+        // An old roster without any entered amounts is not a manual allocation.
+        // Explicit zero and partially entered allocations must remain manual.
+        return array_filter($rows, fn ($row) => isset($row['commission_amount']) && $row['commission_amount'] !== '') ? $rows : [];
     }
 
     public function validateParticipants(Property $property): void
