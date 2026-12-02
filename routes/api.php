@@ -90,6 +90,8 @@ use App\Http\Controllers\TelegramAuthController;
 use App\Http\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
 
+require __DIR__.'/bigu.php';
+
 // --- ПИНГ ---
 Route::get('/ping', fn () => response()->json(['message' => 'API works']));
 Route::get('/push/health', PushHealthController::class)->middleware('throttle:20,1');

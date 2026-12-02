@@ -14,6 +14,49 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 trait AttendancePrivacyCases
 {
+    public function test_presence_hides_all_excluded_employees_even_from_superadmins_and_restores_their_marks(): void
+    {
+        $c = $this->privacyFixture();
+        $this->travelTo(CarbonImmutable::parse('2026-08-17T12:00:00+05:00'));
+        Sanctum::actingAs($c['public']);
+        $before = collect($this->getJson('/api/attendance/presence')->assertOk()->json('data'))->keyBy('user.id');
+        $this->assertSame('unknown', $before[$c['agent']->id]['activity']['state']);
+        $this->patchJson('/api/attendance/exclusions/'.$c['agent']->id, ['attendance_hidden_from_others' => true])->assertOk();
+
+        // Exclusions apply with or without today's marks, including the viewer's own card.
+        foreach (['public', 'private', 'admin'] as $viewer) {
+            Sanctum::actingAs($c[$viewer]);
+            $rows = collect($this->getJson('/api/attendance/presence')->assertOk()->json('data'))->keyBy('user.id');
+            $this->assertFalse($rows->has($c['private']->id));
+            $this->assertFalse($rows->has($c['agent']->id));
+            $this->assertSame('office', $rows[$c['public']->id]['activity']['state']);
+        }
+        Sanctum::actingAs($c['rop']);
+        $this->assertNotContains($c['agent']->id, collect($this->getJson('/api/attendance/presence')->assertOk()->json('data'))->pluck('user.id')->all());
+
+        Sanctum::actingAs($c['public']);
+        $this->getJson('/api/attendance/exclusions')->assertOk()->assertJsonCount(2, 'data');
+        $this->getJson('/api/attendance/users/'.$c['private']->id.'/days/2026-08-17')->assertOk()->assertJsonCount(1, 'data.events');
+        // Removing only one of the two restrictions must not bring the card back.
+        $this->patchJson('/api/attendance/exclusions/'.$c['private']->id, ['attendance_hidden_from_everyone' => true])->assertOk();
+        $this->patchJson('/api/attendance/exclusions/'.$c['private']->id, ['attendance_hidden_from_others' => false])->assertOk();
+        $this->assertNotContains($c['private']->id, collect($this->getJson('/api/attendance/presence')->assertOk()->json('data'))->pluck('user.id')->all());
+        $this->patchJson('/api/attendance/exclusions/'.$c['private']->id, ['attendance_hidden_from_everyone' => false])->assertOk();
+        $this->patchJson('/api/attendance/exclusions/'.$c['agent']->id, ['attendance_hidden_from_others' => false])->assertOk();
+
+        foreach (['public', 'admin'] as $viewer) {
+            Sanctum::actingAs($c[$viewer]);
+            $rows = collect($this->getJson('/api/attendance/presence')->assertOk()->json('data'))->keyBy('user.id');
+            $this->assertSame('office', $rows[$c['private']->id]['activity']['state']);
+            $this->assertSame('unknown', $rows[$c['agent']->id]['activity']['state']);
+        }
+        Sanctum::actingAs($c['rop']);
+        $this->assertContains($c['agent']->id, collect($this->getJson('/api/attendance/presence')->assertOk()->json('data'))->pluck('user.id')->all());
+        $this->assertSame(1, AttendanceEvent::where('user_id', $c['private']->id)->count());
+        $this->assertSame(1, AttendanceDailySummary::where('user_id', $c['private']->id)->count());
+        $this->travelBack();
+    }
+
     public function test_full_attendance_exclusion_hides_from_everyone_and_restores_without_deleting_marks(): void
     {
         $c = $this->privacyFixture();
