@@ -1175,4 +1175,10 @@ foreach (['prepare' => 'Подготовка долей', 'confirm' => 'Подт
     $permissions['agent_rating.'.$key] = ['group' => 'Рейтинг агентов', 'name' => $label, 'description' => 'Финансовый учёт рейтинга с журналом изменений. Подтверждение собственной сделки запрещено.', 'roles' => ['admin', 'superadmin', 'owner'], 'sensitive' => true];
 }
 
+$permissions['integrations.bigu.connect'] = [
+    'group' => 'Интеграции', 'name' => 'Подключение своего аккаунта к Bigu',
+    'description' => 'Выдача и использование отдельного ключа Bigu для публичного каталога и заявок на себя. Создание лидов дополнительно требует существующих прав CRM. Не открывает контакты собственников или чужих клиентов.',
+    'roles' => ['agent', 'mop', 'external_agent'],
+];
+
 return $permissions;

@@ -29,6 +29,18 @@ final class AttendancePrivacy
         return $this->applies($viewer) ? $query->whereNotIn('users.id', $this->hiddenIds($viewer)) : $query;
     }
 
+    /** The location roster omits all exclusions, including for superadmins. */
+    public function presenceUsers(Builder $query): Builder
+    {
+        foreach ([self::FIELD, self::HIDDEN_FROM_EVERYONE] as $field) {
+            if (Schema::hasColumn('users', $field)) {
+                $query->where('users.'.$field, false);
+            }
+        }
+
+        return $query;
+    }
+
     public function records(Builder $query, User $viewer): Builder
     {
         return $this->applies($viewer)

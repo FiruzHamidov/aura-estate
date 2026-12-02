@@ -358,7 +358,7 @@ class PropertyController extends Controller
             'contract_signed_at', 'company_expected_income', 'company_expected_income_currency',
             'company_commission_amount', 'company_commission_currency', 'received_commission_amount', 'received_commission_currency', 'actual_sale_price',
             'rental_monthly_amount', 'rental_contract_amount', 'deal_fx_rate',
-            'actual_sale_currency', 'planned_contract_signed_at', 'sale_user_id', 'agents',
+            'actual_sale_currency', 'planned_contract_signed_at', 'sale_user_id', 'agents', 'sold_at',
         ];
     }
 
@@ -3541,9 +3541,9 @@ class PropertyController extends Controller
                 ...Schema::hasColumn('properties', 'publication_status') && ($isSaleStatus || $request->deal_status === 'client_denied')
                     ? ['publication_status' => PropertyModerationService::PUBLICATION_ARCHIVED]
                     : [],
-                'sold_at' => $isSaleStatus && ! $wasSale
-                    ? now()
-                    : $locked->sold_at,
+                'sold_at' => $isSaleStatus && $request->filled('sold_at')
+                    ? \Carbon\CarbonImmutable::parse($request->input('sold_at'), 'Asia/Dushanbe')->startOfDay()->setTimezone(config('app.timezone', 'Asia/Dushanbe'))
+                    : ($isSaleStatus && ! $wasSale ? now() : $locked->sold_at),
                 'sale_user_id' => $request->input('sale_user_id')
                     ?? ($isSaleStatus && ! $wasSale ? $user->id : $locked->sale_user_id),
                 ...Schema::hasColumn('properties', 'moderation_version')

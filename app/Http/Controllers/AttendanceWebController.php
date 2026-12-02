@@ -12,6 +12,7 @@ use App\Models\AttendanceWorkSchedule;
 use App\Models\User;
 use App\Services\Attendance\AttendanceAccessService;
 use App\Services\Attendance\AttendanceHolidayCalendar;
+use App\Services\Attendance\AttendancePrivacy;
 use App\Services\Attendance\AttendanceScheduleResolver;
 use App\Services\Attendance\AttendancePresentation;
 use Carbon\CarbonImmutable;
@@ -95,7 +96,9 @@ final class AttendanceWebController extends Controller
         $viewer = $request->user();
         $this->access->assertCanViewPresence($viewer);
         $now = CarbonImmutable::now(config('attendance.timezone', 'Asia/Dushanbe'));
-        $users = $this->access->visibleUsersQuery($viewer)->with(['role', 'branch', 'branchGroup'])->orderBy('users.name')->get();
+        $users = $this->access->visibleUsersQuery($viewer)
+            ->tap(fn (Builder $query) => app(AttendancePrivacy::class)->presenceUsers($query))
+            ->with(['role', 'branch', 'branchGroup'])->orderBy('users.name')->get();
         $events = $this->facts(AttendanceEvent::class)->with('device')
             ->whereIn('user_id', $users->modelKeys())
             ->whereBetween('occurred_at', [$now->startOfDay()->utc(), $now->utc()])
