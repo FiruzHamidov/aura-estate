@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\BranchGroup;
 use App\Models\Client;
 use App\Models\ClientType;
 use App\Models\Role;
@@ -57,6 +58,12 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
             $table->enum('auth_method', ['password', 'sms'])->default('password');
             $table->rememberToken()->nullable();
             $table->timestamps();
+        });
+
+        Schema::create('rop_branch_groups', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('rop_id');
+            $table->unsignedBigInteger('branch_group_id');
         });
 
         Schema::create('locations', function (Blueprint $table) {
@@ -780,13 +787,14 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
             ->assertJsonMissing(['id' => 3]);
     }
 
-    public function test_catalog_shares_cross_branch_needs_without_contact_data(): void
+    public function test_catalog_shares_group_needs_and_masks_contacts_in_notes(): void
     {
         [$agent, $branch] = $this->prepareAgentContext();
-        $other = Branch::create(['name' => 'Other branch']);
+        $other = $branch;
+        Setting::whereKey(ClientAccess::VISIBILITY_SETTING_KEY)->update(['value' => ClientAccess::VISIBILITY_OWN_ONLY]);
         $owner = $this->createUser($agent->role, $other, 'Other owner');
         $client = $this->createClient($other, $owner, 'Shared client');
-        $client->update(['phone' => '073287321', 'email' => 'private@example.com', 'note' => 'secret note']);
+        $client->update(['phone' => '073287321', 'email' => 'private@example.com', 'note' => 'Заметка: +992 073 287 321 private@example.com']);
         $this->catalogNeed($client, 1200000, ['comment' => 'Ищет квартиру. Звонить +992 073 287 321 или private@example.com', 'meta' => json_encode(['phone' => '073287321'])]);
         Sanctum::actingAs($agent);
         $this->getJson('/api/client-catalog/counts')->assertOk()->assertExactJson(['total' => 1, 'lists' => ['agents' => 1, 'interns' => 0, 'unattended' => 0]]);
@@ -794,7 +802,7 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
             ->assertJsonPath('data.0.id', $client->id)
             ->assertJsonPath('data.0.responsible_agent_name', 'Other owner')
             ->assertJsonPath('data.0.needs.0.comment', 'Ищет квартиру. Звонить [номер скрыт] или [контакт скрыт]');
-        foreach (['073287321', 'private@example.com', 'secret note', '"phone"', '"email"'] as $secret) {
+        foreach (['073287321', 'private@example.com', '"phone"', '"email"'] as $secret) {
             $this->assertStringNotContainsString($secret, $response->getContent());
         }
         $this->assertArrayNotHasKey('meta', $response->json('data.0.needs.0'));
@@ -902,7 +910,7 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
     public function test_claim_transfers_client_and_open_needs_and_reveals_phone_only_to_claimant(): void
     {
         [$agent, $branch] = $this->prepareAgentContext();
-        $otherBranch = Branch::create(['name' => 'Other']);
+        $otherBranch = $branch;
         $owner = $this->createUser($agent->role, $otherBranch, 'Previous owner');
         $client = $this->createClient($otherBranch, $owner, 'Claim me');
         $this->catalogNeed($client, 1200000, ['responsible_agent_id' => $owner->id]);
@@ -1044,7 +1052,7 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $this->getJson('/api/client-catalog?list=unattended&per_page=1')->assertOk()
             ->assertJsonPath('meta.total', 4)->assertJsonPath('meta.inactive_days', null)->assertJsonPath('meta.last_page', 4)
             ->assertJsonPath('data.0.id', $old->id)->assertJsonCount(0, 'data.0.needs')
-            ->assertJsonPath('data.0.phone', $old->phone)->assertJsonMissingPath('data.0.note');
+            ->assertJsonPath('data.0.phone', $old->phone)->assertJsonPath('data.0.note', null);
         $this->getJson('/api/client-catalog?list=unattended&per_page=1&page=2')->assertOk()->assertJsonPath('data.0.id', $recent->id);
         $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonPath('data.2.id', $boundary->id)
             ->assertJsonPath('data.3.id', $new->id)->assertJsonCount(4, 'data');
@@ -1126,7 +1134,8 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
     public function test_unattended_and_budget_clients_can_be_claimed_on_the_same_day(): void
     {
         [$agent, $branch] = $this->prepareAgentContext();
-        $other = Branch::create(['name' => 'Other branch']);
+        $other = $branch;
+        Setting::whereKey(ClientAccess::VISIBILITY_SETTING_KEY)->update(['value' => ClientAccess::VISIBILITY_OWN_ONLY]);
         $owner = $this->createUser($agent->role, $other, 'Other agent');
         $client = $this->createClient($other, $owner, 'Claim without need');
         $budget = $this->createClient($branch, $owner, 'Budget');
@@ -1143,10 +1152,10 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $this->postJson('/api/client-catalog/'.$client->id.'/claim')->assertConflict();
     }
 
-    public function test_agents_and_interns_can_claim_new_clients_from_any_branch(): void
+    public function test_agents_and_interns_can_claim_new_clients_in_their_group(): void
     {
         [$owner, $sourceBranch] = $this->prepareAgentContext();
-        $targetBranch = Branch::create(['name' => 'Receiving branch']);
+        $targetBranch = $sourceBranch;
         foreach (['agent', 'intern'] as $slug) {
             $role = $slug === 'agent' ? $owner->role : Role::create(['name' => 'Intern', 'slug' => 'intern']);
             $claimant = $this->createUser($role, $targetBranch, $slug);
@@ -1199,7 +1208,8 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
     public function test_catalog_need_creation_claims_and_saves_atomically_and_rejects_retries(): void
     {
         [$owner, $sourceBranch] = $this->prepareAgentContext();
-        $branch = Branch::create(['name' => 'Destination']);
+        $branch = $sourceBranch;
+        Setting::whereKey(ClientAccess::VISIBILITY_SETTING_KEY)->update(['value' => ClientAccess::VISIBILITY_OWN_ONLY]);
         $agent = $this->createUser($owner->role, $branch, 'New responsible');
         $client = $this->createClient($sourceBranch, $owner, 'Contact before claim');
         $this->mock(\App\Services\Crm\ClientNeedDealService::class, fn ($mock) => $mock->shouldReceive('ensureForNeed')->once()->andReturn(new \App\Models\Deal));
@@ -1265,6 +1275,139 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $this->assertEquals($owner->id, $client->fresh()->responsible_agent_id);
     }
 
+    public function test_catalog_group_boundary_applies_to_lists_counts_filters_and_all_writes(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        $peer = $this->createUser($agent->role, $branch, 'Peer');
+        $mine = $this->createClient($branch, $peer, 'Visible');
+        $otherGroup = BranchGroup::create(['branch_id' => $branch->id, 'name' => 'Other group']);
+        $other = $this->createClient($branch, $peer, 'Other group client');
+        $foreignBranch = Branch::create(['name' => 'Foreign']);
+        $foreignOwner = $this->createUser($agent->role, $foreignBranch, 'Foreign owner');
+        $foreign = $this->createClient($foreignBranch, $foreignOwner, 'Foreign client');
+        $ungrouped = $this->createClient($branch, $peer, 'Unassigned');
+        // Persisted record ownership, not the current owner's group, is the boundary.
+        DB::table('clients')->where('id', $other->id)->update(['branch_group_id' => $otherGroup->id]);
+        DB::table('clients')->where('id', $ungrouped->id)->update(['branch_group_id' => null]);
+        Sanctum::actingAs($agent);
+        $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $mine->id);
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 1);
+        $this->getJson('/api/client-catalog/groups')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $agent->branch_group_id);
+        $this->getJson('/api/client-catalog?list=unattended&branch_group_id='.$otherGroup->id)->assertForbidden();
+        $this->getJson('/api/client-catalog/counts?branch_group_id='.$otherGroup->id)->assertForbidden();
+        $this->getJson('/api/client-catalog?branch_group_id=0')->assertUnprocessable();
+        foreach ([$other, $foreign, $ungrouped] as $hidden) {
+            $this->postJson('/api/client-catalog/'.$hidden->id.'/notes', ['note' => 'Attempt'])->assertNotFound();
+            $this->deleteJson('/api/client-catalog/'.$hidden->id)->assertNotFound();
+            $this->postJson('/api/client-catalog/'.$hidden->id.'/claim')->assertNotFound();
+            $this->postJson('/api/client-catalog/'.$hidden->id.'/needs', ['type_id' => 1])->assertNotFound();
+        }
+        $this->assertDatabaseCount('client_catalog_claims', 0);
+        $agent->update(['branch_group_id' => null]);
+        Sanctum::actingAs($agent->fresh());
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 0);
+        $this->getJson('/api/client-catalog/groups')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson('/api/client-catalog/'.$mine->id.'/notes', ['note' => 'Attempt'])->assertNotFound();
+    }
+
+    public function test_catalog_admin_and_assigned_group_manager_filters_keep_their_boundaries(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        $mine = $this->createClient($branch, $agent, 'First group');
+        $secondGroup = BranchGroup::create(['branch_id' => $branch->id, 'name' => 'Second group']);
+        $second = $this->createClient($branch, $agent, 'Second group client');
+        DB::table('clients')->where('id', $second->id)->update(['branch_group_id' => $secondGroup->id]);
+        $third = BranchGroup::create(['branch_id' => $branch->id, 'name' => 'Third group']);
+        $foreignBranch = Branch::create(['name' => 'Foreign']);
+        $owner = $this->createUser($agent->role, $foreignBranch, 'Foreign owner');
+        $this->createClient($foreignBranch, $owner, 'Foreign');
+        $admin = $this->createUser(Role::create(['slug' => 'admin', 'name' => 'Admin']), $branch, 'Admin');
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 3);
+        $this->getJson('/api/client-catalog/counts?branch_group_id='.$secondGroup->id)->assertOk()->assertJsonPath('total', 1);
+        $this->getJson('/api/client-catalog?list=unattended&branch_group_id='.$secondGroup->id)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $second->id);
+        $rop = $this->createUser(Role::create(['slug' => 'rop', 'name' => 'Rop']), $branch, 'Rop');
+        DB::table('rop_branch_groups')->insert(['rop_id' => $rop->id, 'branch_group_id' => $secondGroup->id]);
+        // Even an all-clients permission cannot override explicitly assigned groups.
+        $rop->role->forceFill(['permissions' => ['clients.catalog.view', 'clients.catalog.list.unattended', 'clients.scope.all', 'data.scope.assigned_groups']])->save();
+        Sanctum::actingAs($rop->fresh());
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 2);
+        $this->getJson('/api/client-catalog/groups')->assertOk()->assertJsonCount(2, 'data');
+        $this->getJson('/api/client-catalog?list=unattended&branch_group_id='.$agent->branch_group_id)->assertOk()->assertJsonPath('data.0.id', $mine->id);
+        $this->getJson('/api/client-catalog/counts?branch_group_id='.$third->id)->assertForbidden();
+        DB::table('rop_branch_groups')->where('rop_id', $rop->id)->delete();
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 0);
+    }
+
+    public function test_catalog_notes_append_without_claiming_or_replacing_existing_notes(): void
+    {
+        [$owner, $branch] = $this->prepareAgentContext();
+        $intern = $this->createUser(Role::create(['slug' => 'intern', 'name' => 'Intern']), $branch, 'Intern');
+        $client = $this->createClient($branch, $owner, 'Shared client');
+        $client->update(['note' => 'Старая заметка']);
+        Sanctum::actingAs($intern);
+        $this->getJson('/api/clients/'.$client->id)->assertForbidden();
+        $this->postJson('/api/client-catalog/'.$client->id.'/notes', ['note' => 'Клиент попросил больше не звонить'])->assertCreated();
+        $this->postJson('/api/client-catalog/'.$client->id.'/notes', ['note' => 'Уточнение'])->assertCreated();
+        $this->assertStringContainsString('Старая заметка', $client->fresh()->note);
+        $this->assertStringContainsString('Клиент попросил больше не звонить', $client->fresh()->note);
+        $this->assertStringContainsString('Intern', $client->fresh()->note);
+        $this->assertEquals($owner->id, $client->fresh()->responsible_agent_id);
+        $this->assertDatabaseCount('client_catalog_claims', 0);
+        $this->assertDatabaseCount('crm_audit_logs', 2);
+        $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonPath('data.0.note', $client->fresh()->note)->assertJsonPath('data.0.can_delete', true);
+        foreach (['', '   ', '<br>', str_repeat('a', 2001)] as $invalid) {
+            $this->postJson('/api/client-catalog/'.$client->id.'/notes', ['note' => $invalid])->assertUnprocessable();
+        }
+        $intern->role->forceFill(['permissions' => ['clients.catalog.view', 'clients.catalog.list.unattended']])->save();
+        Sanctum::actingAs($intern->fresh());
+        $this->postJson('/api/client-catalog/'.$client->id.'/notes', ['note' => 'Denied'])->assertForbidden();
+        $this->deleteJson('/api/client-catalog/'.$client->id)->assertForbidden();
+        $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonPath('data.0.can_add_note', false)->assertJsonPath('data.0.can_delete', false);
+    }
+
+    public function test_catalog_deletion_by_non_owner_preserves_deposit_guard_and_audits_soft_delete(): void
+    {
+        Schema::create('properties', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('buyer_client_id')->nullable();
+            $table->string('deal_status')->nullable();
+            $table->string('moderation_status')->nullable();
+        });
+        [$owner, $branch] = $this->prepareAgentContext();
+        $intern = $this->createUser(Role::create(['slug' => 'intern', 'name' => 'Intern']), $branch, 'Intern');
+        $client = $this->createClient($branch, $owner, 'Delete me');
+        Sanctum::actingAs($intern);
+        $this->deleteJson('/api/clients/'.$client->id)->assertForbidden();
+        foreach ([['deal_status' => 'deposit', 'moderation_status' => 'published'], ['deal_status' => 'available', 'moderation_status' => 'deposit']] as $state) {
+            DB::table('properties')->insert(['buyer_client_id' => $client->id] + $state);
+            $this->deleteJson('/api/client-catalog/'.$client->id)->assertConflict();
+            $this->assertNotNull($client->fresh());
+            DB::table('properties')->delete();
+        }
+        $this->deleteJson('/api/client-catalog/'.$client->id)->assertOk();
+        $this->assertSoftDeleted('clients', ['id' => $client->id]);
+        $this->assertDatabaseHas('crm_audit_logs', ['auditable_id' => $client->id, 'actor_id' => $intern->id, 'event' => 'deleted']);
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 0);
+        $this->deleteJson('/api/client-catalog/'.$client->id)->assertNotFound();
+    }
+
+    public function test_catalog_actions_recheck_availability_and_rollback_when_audit_fails(): void
+    {
+        [$owner, $branch] = $this->prepareAgentContext();
+        $peer = $this->createUser($owner->role, $branch, 'Peer');
+        $client = $this->createClient($branch, $owner, 'Stale');
+        Sanctum::actingAs($peer);
+        $this->catalogNeed($client, 100); // No longer belongs to any available list.
+        $this->postJson('/api/client-catalog/'.$client->id.'/notes', ['note' => 'Stale'])->assertConflict();
+        $this->deleteJson('/api/client-catalog/'.$client->id)->assertConflict();
+        $client->needs()->delete();
+        $this->mock(\App\Services\Crm\AuditLogger::class, fn ($mock) => $mock->shouldReceive('log')->once()->andThrow(new \RuntimeException('Audit unavailable')));
+        $this->postJson('/api/client-catalog/'.$client->id.'/notes', ['note' => 'Rollback'])->assertStatus(500);
+        $this->assertNull($client->fresh()->note);
+        $this->assertEquals($owner->id, $client->fresh()->responsible_agent_id);
+    }
+
     private function unattendedClient(Branch $branch, User $agent, string $name): Client
     {
         $client = $this->createClient($branch, $agent, $name);
@@ -1304,16 +1447,23 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
 
     private function createUser(Role $role, Branch $branch, string $name): User
     {
-        return User::create([
+        $group = BranchGroup::firstOrCreate(['branch_id' => $branch->id, 'name' => 'Основная группа']);
+        $user = User::create([
             'name' => $name,
             'email' => strtolower(str_replace(' ', '.', $name)).'@example.com',
             'phone' => (string) $this->phoneCounter++,
             'password' => bcrypt('password'),
             'role_id' => $role->id,
             'branch_id' => $branch->id,
+            'branch_group_id' => $group->id,
             'status' => 'active',
             'auth_method' => 'password',
         ]);
+        if ($role->usesAssignedGroupScope()) {
+            DB::table('rop_branch_groups')->insert(['rop_id' => $user->id, 'branch_group_id' => $group->id]);
+        }
+
+        return $user;
     }
 
     private function createClient(Branch $branch, User $agent, string $name): Client

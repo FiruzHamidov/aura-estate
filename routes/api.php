@@ -154,6 +154,9 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
     Route::get('/rbac', [\App\Http\Controllers\RolePermissionController::class, 'index']);
     Route::put('/rbac/roles/{role}', [\App\Http\Controllers\RolePermissionController::class, 'update']);
     Route::get('/rbac/roles/{role}/history', [\App\Http\Controllers\RolePermissionController::class, 'history']);
+    Route::get('/client-catalog/groups', [\App\Http\Controllers\ClientCatalogController::class, 'groups']);
+    Route::post('/client-catalog/{clientId}/notes', [\App\Http\Controllers\ClientCatalogController::class, 'storeNote'])->whereNumber('clientId');
+    Route::delete('/client-catalog/{clientId}', [\App\Http\Controllers\ClientCatalogController::class, 'destroy'])->whereNumber('clientId');
     Route::get('/client-catalog/counts', [\App\Http\Controllers\ClientCatalogController::class, 'counts']);
     Route::get('/client-catalog', [\App\Http\Controllers\ClientCatalogController::class, 'index']);
     Route::get('/client-catalog/claim-status', [\App\Http\Controllers\ClientCatalogController::class, 'claimStatus']);

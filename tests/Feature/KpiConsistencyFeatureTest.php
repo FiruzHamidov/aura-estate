@@ -974,6 +974,28 @@ class KpiConsistencyFeatureTest extends TestCase
         $this->getJson('/api/kpi/weekly?v=2&date_from=2026-09-01&date_to=2026-10-31')->assertOk()->assertJsonPath('data.0.metrics.calls.target_value', 770);
     }
 
+    public function test_sales_targets_use_daily_portions_in_every_daily_surface(): void
+    {
+        [, $agent] = $this->fixture();
+        $this->plan($agent, 'sales', 31, .2, '2026-10-01', '2026-10-15');
+        $this->plan($agent, 'sales', 62, .2, '2026-10-16', '2026-10-31');
+
+        foreach (['2026-10-10' => 1, '2026-10-20' => 2] as $date => $target) {
+            $this->getJson('/api/kpi/daily?v=2&date='.$date)->assertOk()
+                ->assertJsonPath('data.0.metrics.sales.target_value', $target);
+            $this->getJson('/api/kpi/daily/report?date='.$date.'&employee_id='.$agent->id)->assertOk()
+                ->assertJsonPath('metrics.sales.target_value', $target);
+            Sanctum::actingAs($agent);
+            $this->getJson('/api/kpi/daily/my-progress?date='.$date)->assertOk()
+                ->assertJsonPath('metrics.sales.target', $target)
+                ->assertJsonPath('metrics.sales.monthly_target_value', $target * 31);
+        }
+        $this->getJson('/api/kpi/weekly?v=2&day=2026-10-14')->assertOk()
+            ->assertJsonPath('data.0.metrics.sales.target_value', 10);
+        $this->getJson('/api/kpi/monthly?v=2&year=2026&month=10')->assertOk()
+            ->assertJsonPath('data.0.metrics.sales.target_value', 47);
+    }
+
     public function test_each_metric_inherits_target_and_weight_independently(): void
     {
         [, $agent, $branch, $group] = $this->fixture();

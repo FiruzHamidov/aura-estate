@@ -2,8 +2,10 @@
 
 namespace App\Services\Crm;
 
+use App\Models\BranchGroup;
 use App\Models\Client;
 use App\Models\User;
+use App\Support\RopGroupAccess;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -11,7 +13,7 @@ final class ClientCatalogService
 {
     public function lists(User $user): array
     {
-        abort_unless($user->hasPermission('clients.catalog.view'), 403);
+        abort_unless($user->status === User::STATUS_ACTIVE && $user->hasPermission('clients.catalog.view'), 403);
 
         $lists = array_values(array_filter(['agents', 'interns', 'unattended'], fn (string $list) => $user->hasPermission('clients.catalog.list.'.$list)));
         abort_unless($lists !== [], 403, 'Нет доступных подборок каталога.');
@@ -34,10 +36,40 @@ final class ClientCatalogService
             });
     }
 
-    public function clients(array $lists): Builder
+    public function groups(User $user): Builder
     {
-        // Deliberately shared across branches; all normal CRM read/write scopes stay intact.
-        return Client::query()->whereNotIn('id', DB::table('client_catalog_claims')->select('client_id'))->where('status', 'active')
+        $query = BranchGroup::query();
+        if ($user->usesAssignedGroupScope()) {
+            return $query->whereIn('id', app(RopGroupAccess::class)->groupsQuery($user));
+        }
+        if ($user->hasPermission('clients.scope.all')) {
+            return $query;
+        }
+        $query->where('branch_id', $user->branch_id ?? 0);
+        if (! $user->hasPermission('clients.scope.branch')) {
+            $query->whereKey($user->branch_group_id ?? 0);
+        }
+
+        return $query;
+    }
+
+    public function scope(Builder $query, User $user, ?int $groupId = null): Builder
+    {
+        if ($groupId !== null) {
+            abort_unless($this->groups($user)->whereKey($groupId)->exists(), 403, 'Эта группа недоступна.');
+            $query->where('clients.branch_group_id', $groupId);
+        }
+        if ($user->usesAssignedGroupScope() || ! $user->hasPermission('clients.scope.all')) {
+            $query->where('clients.branch_id', $user->branch_id ?? 0)
+                ->whereIn('clients.branch_group_id', $this->groups($user)->select('id'));
+        }
+
+        return $query;
+    }
+
+    public function clients(array $lists, User $user, ?int $groupId = null): Builder
+    {
+        return $this->scope(Client::query(), $user, $groupId)->whereNotIn('id', DB::table('client_catalog_claims')->select('client_id'))->where('status', 'active')
             ->where(function (Builder $clients) use ($lists) {
                 $budgetLists = array_values(array_diff($lists, ['unattended']));
                 if ($budgetLists !== []) {
@@ -52,6 +84,20 @@ final class ClientCatalogService
             });
     }
 
+    /** Called within a transaction; recheck membership, permissions and availability after locking. */
+    public function lockForAction(User $actor, int $clientId, string $permission): array
+    {
+        [$user, $client] = app(\App\Services\GroupAccess\GroupRecordWriteLock::class)->acquire(
+            $actor, Client::query()->findOrFail($clientId), null, null
+        );
+        $lists = $this->lists($user);
+        abort_unless($user->hasPermission($permission), 403);
+        abort_unless($this->scope(Client::query(), $user)->whereKey($clientId)->exists(), 404);
+        abort_unless($this->clients($lists, $user)->whereKey($clientId)->exists(), 409, 'Этот клиент уже недоступен в каталоге. Обновите список.');
+
+        return [$user, $client];
+    }
+
     public function claim(User $actor, int $clientId, bool $withNeed = false): Client
     {
         return DB::transaction(function () use ($actor, $clientId, $withNeed) {
@@ -60,9 +106,13 @@ final class ClientCatalogService
                 $actor, Client::query()->findOrFail($clientId), $actor->id, null
             );
             abort_unless($user->status === 'active' && $user->hasPermission('clients.catalog.claim'), 403);
+            $lists = $this->lists($user);
             if ($withNeed) {
-                $this->lists($user);
                 abort_unless($user->hasPermission('clients.catalog.list.unattended') && $user->hasPermission('client_needs.create'), 403);
+            }
+            abort_unless($user->branch_id, 422, 'Сначала руководитель должен назначить вам филиал.');
+            abort_unless($this->scope(Client::query(), $user)->whereKey($clientId)->exists(), 404);
+            if ($withNeed) {
                 abort_if($client->needs()->exists(), 409, 'У клиента уже есть потребность. Обновите список.');
             }
             $existing = DB::table('client_catalog_claims')->where('client_id', $clientId)->lockForUpdate()->first();
@@ -72,9 +122,8 @@ final class ClientCatalogService
 
                 return $client; // Safe retry: no second ledger entry and no second transfer.
             }
-            abort_unless($user->branch_id, 422, 'Сначала руководитель должен назначить вам филиал.');
             $today = now('Asia/Dushanbe')->toDateString();
-            abort_unless($this->clients($withNeed ? array_intersect($this->lists($user), ['unattended']) : $this->lists($user))->whereKey($clientId)->exists(), 409, 'Этот клиент уже недоступен. Обновите список.');
+            abort_unless($this->clients($withNeed ? array_intersect($lists, ['unattended']) : $lists, $user)->whereKey($clientId)->exists(), 409, 'Этот клиент уже недоступен. Обновите список.');
 
             DB::table('client_catalog_claims')->insert(['client_id' => $clientId, 'user_id' => $user->id, 'claimed_on' => $today, 'created_at' => now()]);
             $before = $client->only(['responsible_agent_id', 'branch_id', 'branch_group_id']);
