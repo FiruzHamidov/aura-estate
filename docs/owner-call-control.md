@@ -31,6 +31,10 @@ violation. No candidate: keep responsibility, notify scoped management, retry.
 
 - Apply migration `2026_12_02_140000_create_property_owner_calls.php` before
   enabling the web page or scheduler command.
+- Deploy the API support for `GET /api/properties?public_catalog=1` before the
+  web catalog update. This mode preserves the public inventory and public card
+  fields while adding call controls only for the responsible agent and scoped
+  management. Personalized catalog responses use `Cache-Control: private, no-store`.
 - Existing Laravel scheduler must run every minute. It invokes
   `properties:process-owner-calls` with overlap protection.
 - Existing notification queue workers and Firebase configuration must be active

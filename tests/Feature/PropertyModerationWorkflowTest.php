@@ -2030,6 +2030,34 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseCount('group_access_audit_logs', 0);
     }
 
+    public function test_authenticated_public_catalog_preserves_all_public_listings_and_scopes_call_controls(): void
+    {
+        (require database_path('migrations/2026_12_02_140000_create_property_owner_calls.php'))->up();
+        [$agent] = $this->users();
+        $other = User::forceCreate(['name' => 'Other', 'phone' => '900000099', 'role_id' => $agent->role_id,
+            'branch_id' => 1, 'branch_group_id' => 1, 'status' => 'active']);
+        $own = $this->publishedProperty($agent);
+        $foreign = $this->publishedProperty($other);
+        $hidden = Property::forceCreate($this->propertyPayload($agent, ['moderation_status' => 'draft', 'publication_status' => 'draft']));
+        $service = app(\App\Services\Crm\OwnerCallService::class);
+        foreach ([$own, $foreign] as $property) $service->sync($property);
+        DB::table('property_call_controls')->update(['due_at' => now()->subHour()]);
+
+        foreach ([0, 1] as $compact) {
+            $response = $this->actingAs($agent)->getJson('/api/properties?public_catalog=1&compact='.$compact)->assertOk();
+            $rows = collect($response->json('data'))->keyBy('id');
+            $this->assertEqualsCanonicalizing([$own->id, $foreign->id], $rows->keys()->all());
+            $this->assertSame('overdue', $rows[$own->id]['owner_call_control']['status']);
+            $this->assertArrayNotHasKey('owner_call_control', $rows[$foreign->id]);
+            $this->assertArrayNotHasKey('owner_phone', $rows[$own->id]);
+            $this->assertFalse($rows->has($hidden->id));
+            $presentation = $this->withHeader('X-Aura-Client-Presentation', '1')
+                ->getJson('/api/properties?public_catalog=1&compact='.$compact)->assertOk();
+            foreach ($presentation->json('data') as $row) $this->assertArrayNotHasKey('owner_call_control', $row);
+            $this->flushHeaders();
+        }
+    }
+
     private function users(): array
     {
         $agentRole = Role::firstOrCreate(['slug' => 'agent'], ['name' => 'Agent']);

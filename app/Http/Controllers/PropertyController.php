@@ -831,8 +831,11 @@ class PropertyController extends Controller
 
         $compact = $request->boolean('compact');
         $actor = $this->propertyShowAuthUser($request);
-        $internal = $this->canViewInternalPropertyList($actor);
-        $query = $this->baseQuery($request, $compact ? $this->propertyCompactRelations() : null);
+        $publicCatalog = $request->boolean('public_catalog');
+        $internal = ! $publicCatalog && $this->canViewInternalPropertyList($actor);
+        $query = $publicCatalog
+            ? Property::query()->with($compact ? $this->propertyCompactRelations() : $this->publicProperties->relations())->publicSearchable()
+            : $this->baseQuery($request, $compact ? $this->propertyCompactRelations() : null);
         $this->applyFilters($query, $request);
         $this->applySorts($query, $request->input('sort'), $request->input('dir'));
         $perPage = (int) $request->input('per_page', 20);
@@ -843,11 +846,16 @@ class PropertyController extends Controller
         } elseif ($compact) {
             $page->getCollection()->load('agent:id,name,photo');
         }
-        $callControls = $internal ? app(\App\Services\Crm\OwnerCallService::class)->forProperties($page->getCollection(), $actor) : [];
+        $callControls = ($internal || $publicCatalog) ? app(\App\Services\Crm\OwnerCallService::class)->forProperties($page->getCollection(), $actor) : [];
         $page->through(function (Property $property) use ($actor, $compact, $internal, $callControls): array {
             if (! $internal) {
                 if (! $compact) {
-                    return $this->publicProperties->presentCard($property);
+                    $payload = $this->publicProperties->presentCard($property);
+                    if (isset($callControls[$property->id])) {
+                        $payload['owner_call_control'] = $callControls[$property->id];
+                    }
+
+                    return $payload;
                 }
 
                 $payload = $this->compactFeedProperty($property);
@@ -857,7 +865,12 @@ class PropertyController extends Controller
                 $payload['agent_id'] = $property->agent_id;
                 $payload['responsible_agent'] = $property->agent?->only(['id', 'name', 'photo']);
 
-                return \App\Support\ClientPresentation::property($payload);
+                $payload = \App\Support\ClientPresentation::property($payload);
+                if (isset($callControls[$property->id])) {
+                    $payload['owner_call_control'] = $callControls[$property->id];
+                }
+
+                return $payload;
             }
 
             if ($actor->hasPermission('properties.contacts.view')) {
@@ -887,7 +900,7 @@ class PropertyController extends Controller
             return $payload;
         });
 
-        return response()->json($page);
+        return response()->json($page)->header('Cache-Control', 'private, no-store');
     }
 
     /** Aggregate public room counts with the same access scope and filters as the list. */
