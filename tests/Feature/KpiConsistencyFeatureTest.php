@@ -152,21 +152,21 @@ class KpiConsistencyFeatureTest extends TestCase
         }
         $url = '/api/reports/employees?date_from=2026-10-01&date_to=2026-10-31';
         $response = $this->getJson($url)->assertOk()->assertJsonPath('meta.income_currency', 'TJS')
-            ->assertJsonPath('totals.company_income', 12503)->assertJsonPath('totals.agent_income', 1658.25)
+            ->assertJsonPath('totals.company_income', 12503)->assertJsonPath('totals.agent_income', 301.5)
             ->assertJsonPath('totals.income_missing.company_income', 0)->assertJsonPath('totals.income_missing.agent_income', 0);
         $rows = collect($response->json('data'))->keyBy('employee_id');
         $this->assertEquals(12503, $rows[$seller->id]['company_income']);
-        $this->assertEquals(1102.75, $rows[$seller->id]['agent_income']);
+        $this->assertEquals(200.5, $rows[$seller->id]['agent_income']);
         $this->assertEquals(0, $rows[$helper->id]['company_income']);
-        $this->assertEquals(555.5, $rows[$helper->id]['agent_income']);
+        $this->assertEquals(101, $rows[$helper->id]['agent_income']);
         $this->getJson($url.'&agent_id='.$helper->id)->assertOk()
-            ->assertJsonPath('totals.company_income', 0)->assertJsonPath('totals.agent_income', 555.5);
+            ->assertJsonPath('totals.company_income', 0)->assertJsonPath('totals.agent_income', 101);
         $this->getJson($url.'&moderation_status=rented')->assertOk()
             ->assertJsonPath('totals.company_income', 500.5)->assertJsonPath('totals.agent_income', 150.75);
         $this->getJson($url.'&sold_at_from=2026-10-11&sold_at_to=2026-10-31')->assertOk()
             ->assertJsonPath('totals.company_income', 500.5)->assertJsonPath('totals.agent_income', 150.75);
         $this->getJson('/api/reports/employees')->assertOk()
-            ->assertJsonPath('totals.company_income', 21603)->assertJsonPath('totals.agent_income', 1959.75);
+            ->assertJsonPath('totals.company_income', 21603)->assertJsonPath('totals.agent_income', 603);
     }
 
     public function test_employee_income_distinguishes_missing_values_and_exchange_rates_from_explicit_zero(): void
@@ -182,9 +182,9 @@ class KpiConsistencyFeatureTest extends TestCase
                 'agent_commission_amount' => $commission, 'agent_commission_currency' => $agentCurrency]);
         }
         $this->getJson('/api/reports/employees?date_from=2026-10-01&date_to=2026-10-31&agent_id='.$agent->id)->assertOk()
-            ->assertJsonPath('data.0.company_income', 100)->assertJsonPath('data.0.agent_income', 25)
-            ->assertJsonPath('data.0.income_missing.company_income', 2)->assertJsonPath('data.0.income_missing.agent_income', 2)
-            ->assertJsonPath('totals.income_missing.company_income', 2)->assertJsonPath('totals.income_missing.agent_income', 2);
+            ->assertJsonPath('data.0.company_income', 100)->assertJsonPath('data.0.agent_income', 35)
+            ->assertJsonPath('data.0.income_missing.company_income', 2)->assertJsonPath('data.0.income_missing.agent_income', 1)
+            ->assertJsonPath('totals.income_missing.company_income', 2)->assertJsonPath('totals.income_missing.agent_income', 1);
     }
 
     public function test_employee_income_scopes_participants_by_current_group_and_inactive_filter(): void

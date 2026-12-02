@@ -53,8 +53,8 @@ class EmployeeReportIncome
                 ->whereIn('properties.moderation_status', ['sold', 'rented'])->toBase()->get($select);
             foreach ($participants as $participant) {
                 $add((int) $participant->income_employee_id, 'agent_income', ResultAmount::convert(
-                    $participant->agent_commission_amount, $participant->agent_commission_currency,
-                    'TJS', $participant->deal_fx_rate));
+                    $participant->agent_commission_amount, 'TJS',
+                    'TJS', null));
             }
         } else {
             foreach ($closed as $property) {

@@ -662,12 +662,14 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
             'agents' => [['agent_id' => $actor->id, 'role' => 'partner', 'commission_amount' => 1000, 'commission_currency' => 'USD']]]);
         $this->postJson('/api/properties/'.$property->id.'/deal', $payload)->assertOk();
         $facts = app(\App\Services\Kpi\ResultFactService::class);
-        $this->assertSame(40000.0, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        $this->assertSame(31000.0, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_commission_amount' => 1000, 'agent_commission_currency' => 'TJS']);
+        $this->assertSame('TJS', json_decode($facts->currentQuery()->sole()->participant_commissions, true)[0]['currency']);
         $previousId = $facts->currentQuery()->sole()->id;
         $payload['version'] = 2;
         $payload['agents'][0]['commission_amount'] = 500;
         $this->postJson('/api/properties/'.$property->id.'/deal', $payload)->assertOk();
-        $this->assertSame(35000.0, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        $this->assertSame(30500.0, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
         $this->assertSame((int) $previousId, (int) $facts->currentQuery()->sole()->supersedes_id);
         $this->assertSame(1, $facts->currentQuery()->count());
     }

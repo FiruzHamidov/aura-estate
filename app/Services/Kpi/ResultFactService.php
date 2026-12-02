@@ -99,7 +99,7 @@ final class ResultFactService
             ? DB::table('property_agent_sales')->where('property_id', $property->id)->orderBy('agent_id')->get()
             : collect();
         $snapshot = $participants->map(fn ($row) => ['user_id' => $row->agent_id,
-            'amount' => $row->agent_commission_amount ?? null, 'currency' => $row->agent_commission_currency ?? null])->all();
+            'amount' => $row->agent_commission_amount ?? null, 'currency' => 'TJS'])->all();
 
         return ['company_commission_amount' => $property->company_commission_amount ?? null,
             'company_commission_currency' => $property->company_commission_currency ?? null,

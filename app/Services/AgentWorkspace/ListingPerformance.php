@@ -4,7 +4,6 @@ namespace App\Services\AgentWorkspace;
 
 use App\Services\SalesAttributionService;
 use App\Support\BranchVisibility;
-use App\Support\DealExchangeRate;
 use Brick\Math\BigDecimal;
 use Brick\Math\Exception\MathException;
 use Brick\Math\RoundingMode;
@@ -48,18 +47,17 @@ final class ListingPerformance
                 // from the company's income or from the property's asking price.
                 $members = collect([(object) ['agent_id' => $attribution->primarySellerId($property), 'role' => 'main']]);
             }
-            $rows = $members->unique('agent_id')->map(function ($member) use ($property, $users) {
+            $rows = $members->unique('agent_id')->map(function ($member) use ($users) {
                 $amount = $member->agent_commission_amount ?? null;
-                $currency = $member->agent_commission_currency ?? null;
-                $minor = $this->commissionMinor($amount, $currency, $property->deal_fx_rate ?? null);
-                $invalidFx = $currency === 'USD' && is_numeric($amount) && (float) $amount > 0
-                    && isset($property->deal_fx_rate) && ! DealExchangeRate::isValid($property->deal_fx_rate);
+                // Participant payouts were entered in somoni, including legacy rows mislabeled USD.
+                $currency = 'TJS';
+                $minor = $this->commissionMinor($amount);
                 $user = $users->get($member->agent_id);
 
                 return ['agent_id' => (int) $member->agent_id, 'role' => $member->role ?? 'assistant',
                     'branch_id' => $user?->branch_id, 'branch_group_id' => $user?->branch_group_id,
                     'commission' => $amount === null ? null : (string) $amount, 'currency' => $currency,
-                    'credit_minor' => $minor, 'commission_issue' => $invalidFx ? 'invalid_fx_rate' : null];
+                    'credit_minor' => $minor, 'commission_issue' => null];
             })->all();
 
             return ['transaction_id' => (int) $property->id, 'property_id' => (int) $property->id,
@@ -69,23 +67,15 @@ final class ListingPerformance
         });
     }
 
-    private function commissionMinor(mixed $amount, ?string $currency, mixed $rate): ?int
+    private function commissionMinor(mixed $amount): ?int
     {
-        if ($amount === null || ! in_array($currency, ['TJS', 'USD'], true)) {
+        if ($amount === null) {
             return null;
         }
         try {
             $value = BigDecimal::of((string) $amount);
             if ($value->isNegative()) {
                 return null;
-            }
-            // A recorded zero is complete even without an exchange rate.
-            if ($currency === 'USD' && ! $value->isZero()) {
-                if (! DealExchangeRate::isValid($rate)) {
-                    return null;
-                }
-                $fx = BigDecimal::of((string) $rate);
-                $value = $value->multipliedBy($fx);
             }
 
             return $value->multipliedBy(100)->toScale(0, RoundingMode::HALF_UP)->toInt();
