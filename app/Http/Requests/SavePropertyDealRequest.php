@@ -70,8 +70,10 @@ class SavePropertyDealRequest extends FormRequest
             'rental_contract_amount' => 'nullable|numeric|min:0.01|max:999999999999.99|decimal:0,2',
             'deal_fx_rate' => 'nullable|numeric|between:'.DealExchangeRate::MIN.','.DealExchangeRate::MAX,
 
-            'company_commission_amount' => 'required_if:deal_status,sold,rented|numeric|min:0',
-            'company_commission_currency' => 'required_if:deal_status,sold,rented|in:TJS,USD',
+            'company_commission_amount' => ['nullable', Rule::requiredIf(fn () => $this->input('deal_status') === 'rented' || ($this->input('deal_status') === 'sold' && ! $this->has('received_commission_amount'))), 'numeric', 'min:0'],
+            'received_commission_amount' => 'sometimes|required|numeric|min:0|max:999999999999.99|decimal:0,2',
+            'received_commission_currency' => 'required_with:received_commission_amount|in:TJS,USD',
+            'company_commission_currency' => ['nullable', Rule::requiredIf(fn () => $this->input('deal_status') === 'rented' || ($this->input('deal_status') === 'sold' && ! $this->has('received_commission_amount'))), 'in:TJS,USD'],
 
             'money_received_at' => 'nullable|date',
             'contract_signed_at' => 'nullable|date',
@@ -85,7 +87,7 @@ class SavePropertyDealRequest extends FormRequest
             'agents' => 'nullable|array|max:3',
             'agents.*.agent_id' => 'nullable|exists:users,id|distinct',
             'agents.*.role' => 'nullable|in:main,assistant,partner',
-            'agents.*.commission_amount' => 'nullable|numeric|min:0',
+            'agents.*.commission_amount' => 'nullable|numeric|min:0|max:999999999999.99|decimal:0,2',
             'agents.*.commission_currency' => 'nullable|in:TJS,USD',
             'agents.*.paid_at' => 'nullable|date',
         ];

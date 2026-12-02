@@ -1104,17 +1104,17 @@ class KpiModuleApiFeatureTest extends TestCase
         $this->assertSame(1, (int) $metrics['ads']['final_value']);
         $this->assertSame(2, (int) $metrics['calls']['final_value']);
         $this->assertSame('system', $metrics['sales']['source']);
-        $this->assertSame(2.5, $metrics['sales']['fact_value']);
+        $this->assertSame(2, $metrics['sales']['fact_value']);
         $this->assertSame(0, (int) $metrics['sales']['manual_value']);
-        $this->assertSame(2.5, $metrics['sales']['final_value']);
+        $this->assertSame(2, $metrics['sales']['final_value']);
 
         $response->assertJsonPath('data.0.objects_raw', 0)
             ->assertJsonPath('data.0.shows_raw', 0)
             ->assertJsonPath('data.0.ads_raw', 1)
             ->assertJsonPath('data.0.calls_raw', 2)
-            ->assertJsonPath('data.0.sales_raw', 2.5)
+            ->assertJsonPath('data.0.sales_raw', 2)
             ->assertJsonPath('data.0.objects_display', '0.00')
-            ->assertJsonPath('data.0.sales_display', '2.50');
+            ->assertJsonPath('data.0.sales_display', '2.00');
 
         $payload['rows'][0]['call'] = 9;
         $payload['rows'][0]['deal'] = 99;
@@ -1124,7 +1124,7 @@ class KpiModuleApiFeatureTest extends TestCase
         $this->getJson('/api/kpi/daily?date=2026-05-05&v=2&agent_id='.$agent->id)
             ->assertOk()
             ->assertJsonPath('data.0.metrics.calls.final_value', 9)
-            ->assertJsonPath('data.0.metrics.sales.final_value', 2.5)
+            ->assertJsonPath('data.0.metrics.sales.final_value', 2)
             ->assertJsonPath('data.0.metrics.sales.manual_value', 0);
     }
 

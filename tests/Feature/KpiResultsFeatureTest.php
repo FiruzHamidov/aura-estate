@@ -135,7 +135,7 @@ class KpiResultsFeatureTest extends TestCase
         ]);
     }
 
-    public function test_shared_sale_credits_both_agents_and_preserves_money_for_legacy_and_recorded_facts(): void
+    public function test_sale_counts_only_for_seller_in_legacy_and_recorded_facts(): void
     {
         $seller = $this->user('agent', 2);
         $property = $this->property(['sale_user_id' => $seller->id, 'actual_sale_currency' => 'TJS']);
@@ -143,19 +143,23 @@ class KpiResultsFeatureTest extends TestCase
             $this->postJson('/api/kpi/results/goals', $this->goal(['user_id' => $user->id, 'mode' => 'count', 'count_target' => 1]))->assertCreated();
         }
         $service = app(ResultFactService::class);
-        foreach (['legacy', 'recorded', 'old-ledger'] as $stage) {
+        foreach (['legacy', 'recorded', 'fractional-ledger', 'old-ledger'] as $stage) {
             if ($stage === 'recorded') $service->record($property, 'shared-sale');
+            if ($stage === 'fractional-ledger') DB::table('kpi_result_facts')->update(['sale_credits' => json_encode([
+                ['user_id' => $seller->id, 'sale_credit' => 0.5, 'credit_role' => 'seller'],
+                ['user_id' => $this->agent->id, 'sale_credit' => 0.5, 'credit_role' => 'listing_agent'],
+            ])]);
             if ($stage === 'old-ledger') DB::table('kpi_result_facts')->update(['sale_credits' => null]);
             $report = $this->getJson('/api/kpi/results?month=2026-11')->assertOk();
             $rows = collect($report->json('rows'))->keyBy('user_id');
             foreach ([$this->agent, $seller] as $user) {
                 $row = $rows[$user->id];
-                $this->assertEquals(0.5, $row['sale']['count'], $stage);
-                $this->assertEquals(50, $row['sale']['progress_percent']);
-                $this->assertEquals(0.5, $row['sale']['remaining_count']);
-                $this->assertSame(1, $row['sale']['shared_sales_count']);
-                $this->assertSame(0.5, $row['deals'][0]['sale_credit']);
-                $this->assertStringContainsString('по 0,5', $row['deals'][0]['credit_note']);
+                $expected = $user->id === $seller->id ? 1 : 0;
+                $this->assertEquals($expected, $row['sale']['count'], $stage);
+                $this->assertEquals($expected * 100, $row['sale']['progress_percent']);
+                $this->assertEquals(1 - $expected, $row['sale']['remaining_count']);
+                $this->assertSame(0, $row['sale']['shared_sales_count']);
+                $this->assertCount($expected, $row['deals']);
             }
             $this->assertEquals(1, $report->json('totals.sales_count'));
             $this->assertEquals(0, $rows[$this->agent->id]['sale']['amount']);
@@ -165,7 +169,7 @@ class KpiResultsFeatureTest extends TestCase
         foreach ([$this->agent, $seller] as $user) {
             Sanctum::actingAs($user);
             $this->getJson('/api/kpi/results?month=2026-11')->assertOk()->assertJsonCount(1, 'rows')
-                ->assertJsonPath('rows.0.user_id', $user->id)->assertJsonPath('rows.0.sale.count', 0.5);
+                ->assertJsonPath('rows.0.user_id', $user->id)->assertJsonPath('rows.0.sale.count', $user->id === $seller->id ? 1 : 0);
         }
     }
 
@@ -181,7 +185,7 @@ class KpiResultsFeatureTest extends TestCase
         $property->actual_sale_price = 2000;
         $service->record($property, 'joint-2');
         $facts = $service->forPeriod('2026-11-01', '2026-11-30')->keyBy('user_id');
-        $this->assertSame(1, $facts[$this->agent->id]->branch_group_id);
+        $this->assertFalse($facts->has($this->agent->id));
         $this->assertSame(2, $facts[$seller->id]->branch_group_id);
         $this->assertEquals(1, $facts->sum('sale_credit'));
         $property->agent_id = $seller->id;
@@ -194,7 +198,7 @@ class KpiResultsFeatureTest extends TestCase
         $this->assertCount(0, $service->forPeriod('2026-11-01', '2026-11-30'));
     }
 
-    public function test_joint_sale_does_not_earn_a_whole_sale_reward_or_double_company_totals(): void
+    public function test_joint_sale_earns_seller_reward_without_double_company_totals(): void
     {
         $seller = $this->user('agent', 1);
         $this->property(['sale_user_id' => $seller->id, 'actual_sale_currency' => 'TJS']);
@@ -203,8 +207,8 @@ class KpiResultsFeatureTest extends TestCase
         $eligibility = app(\App\Services\Kpi\MotivationEligibility::class);
         foreach ([$this->agent, $seller] as $user) {
             $result = $eligibility->evaluate($rule, $facts, $user);
-            $this->assertSame(0.5, $result['count']);
-            $this->assertFalse($result['eligible']);
+            $this->assertEquals($user->id === $seller->id ? 1 : 0, $result['count']);
+            $this->assertSame($user->id === $seller->id, $result['eligible']);
         }
         $rule->scope = 'company';
         $result = $eligibility->evaluate($rule, $facts);
@@ -219,8 +223,8 @@ class KpiResultsFeatureTest extends TestCase
         $this->property(['sale_user_id' => $seller->id]);
         $this->program();
         $overview = app(\App\Services\MotivationService::class)->buildOverview($this->agent, 'month', '2026-11-01', '2026-11-30');
-        $this->assertSame(0.5, $overview['cards'][0]['remaining']);
-        $this->assertStringContainsString('0,5 сделки', $overview['cards'][0]['message_preview']);
+        $this->assertEquals(1, $overview['cards'][0]['remaining']);
+        $this->assertStringContainsString('1 сделк', $overview['cards'][0]['message_preview']);
         $this->assertSame('in_progress', $overview['cards'][0]['status']);
     }
 
@@ -231,15 +235,15 @@ class KpiResultsFeatureTest extends TestCase
         $service = app(ResultFactService::class);
         $service->record($property, 'shared-before-close');
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'Asia/Dushanbe'));
-        $this->postJson('/api/kpi/results/close', ['month' => '2026-11', 'user_id' => $this->agent->id])
-            ->assertOk()->assertJsonPath('data.sale.count', 0.5);
+        $this->postJson('/api/kpi/results/close', ['month' => '2026-11', 'user_id' => $seller->id])
+            ->assertOk()->assertJsonPath('data.sale.count', 1);
         $property->moderation_status = 'approved';
         $service->record($property, 'shared-reopened');
-        $this->getJson('/api/kpi/results?month=2026-11&user_id='.$this->agent->id)->assertOk()
-            ->assertJsonPath('rows.0.sale.count', 0.5)->assertJsonPath('rows.0.sale.shared_sales_count', 1)
+        $this->getJson('/api/kpi/results?month=2026-11&user_id='.$seller->id)->assertOk()
+            ->assertJsonPath('rows.0.sale.count', 1)->assertJsonPath('rows.0.sale.shared_sales_count', 0)
             ->assertJsonPath('rows.0.closed', true);
-        $this->postJson('/api/kpi/results/adjust', ['month' => '2026-11', 'user_id' => $this->agent->id, 'preview' => true])
-            ->assertOk()->assertJsonPath('data.before.sale.count', 0.5)->assertJsonPath('data.after.sale.count', 0);
+        $this->postJson('/api/kpi/results/adjust', ['month' => '2026-11', 'user_id' => $seller->id, 'preview' => true])
+            ->assertOk()->assertJsonPath('data.before.sale.count', 1)->assertJsonPath('data.after.sale.count', 0);
     }
 
     public function test_sale_credit_migration_can_roll_back_and_old_ledger_keeps_both_shares(): void
@@ -253,7 +257,7 @@ class KpiResultsFeatureTest extends TestCase
         $this->assertFalse(Schema::hasColumn('kpi_result_facts', 'sale_credits'));
         $migration->up();
         $facts = $service->forPeriod('2026-11-01', '2026-11-30');
-        $this->assertEquals([0.5, 0.5], $facts->pluck('sale_credit')->all());
+        $this->assertEquals([1.0], $facts->pluck('sale_credit')->all());
         $this->assertDatabaseCount('kpi_result_facts', 1);
     }
 

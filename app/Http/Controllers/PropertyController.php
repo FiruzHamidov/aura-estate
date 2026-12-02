@@ -356,7 +356,7 @@ class PropertyController extends Controller
             'buyer_phone', 'deposit_amount', 'deposit_currency', 'deposit_received_at',
             'deposit_taken_at', 'deposit_user_id', 'money_holder', 'money_received_at',
             'contract_signed_at', 'company_expected_income', 'company_expected_income_currency',
-            'company_commission_amount', 'company_commission_currency', 'actual_sale_price',
+            'company_commission_amount', 'company_commission_currency', 'received_commission_amount', 'received_commission_currency', 'actual_sale_price',
             'rental_monthly_amount', 'rental_contract_amount', 'deal_fx_rate',
             'actual_sale_currency', 'planned_contract_signed_at', 'sale_user_id', 'agents',
         ];
@@ -3563,6 +3563,18 @@ class PropertyController extends Controller
                     $payload[$field] = $request->input($field);
                 }
             }
+            if ($request->deal_status === 'sold' && Schema::hasColumn('properties', 'received_commission_amount')) {
+                $payload['received_commission_amount'] = $request->input('received_commission_amount', $request->input('company_commission_amount'));
+                $payload['received_commission_currency'] = $request->input('received_commission_currency', $request->input('company_commission_currency'));
+                // Older clients echo the displayed company share when editing other fields.
+                // Preserve the original received fee instead of halving it on every save.
+                if (! $request->has('received_commission_amount') && $locked->sale_commission_policy
+                    && $request->input('company_commission_amount') == $locked->company_commission_amount
+                    && $request->input('company_commission_currency') === $locked->company_commission_currency) {
+                    $payload['received_commission_amount'] = $locked->received_commission_amount;
+                    $payload['received_commission_currency'] = $locked->received_commission_currency;
+                }
+            }
             if ($request->has('deposit_user_id') || $isDepositStatus) {
                 $payload['deposit_user_id'] = $request->input('deposit_user_id') ?? $user->id;
             }
@@ -3597,10 +3609,20 @@ class PropertyController extends Controller
             $payload = $this->syncPropertyClientSnapshots($payload);
 
             // 1️⃣ Обновляем сам объект
-            $locked->update($payload);
+            $locked->fill($payload);
+            $commissionPolicy = app(\App\Services\SaleCommissionPolicy::class);
+            if ($locked->moderation_status === 'sold' && Schema::hasColumn('properties', 'sale_commission_participants') && $request->has('agents')) {
+                abort_unless($this->canAssignDealUser($user), 403, 'Недостаточно прав для изменения участников продажи.');
+                $locked->sale_commission_participants = json_encode(array_values(array_filter($request->input('agents', []) ?? [], fn ($agent) => ! empty($agent['agent_id']))), JSON_THROW_ON_ERROR);
+            }
+            $commissionPolicy->prepare($locked);
+            if ($locked->moderation_status === 'sold' && $locked->sale_commission_policy) $commissionPolicy->validateParticipants($locked);
+            $locked->save();
 
             // 2️⃣ Агенты — заменяем только если клиент прислал список
-            if ($request->has('agents')) {
+            if ($locked->moderation_status === 'sold' && $locked->sale_commission_policy) {
+                app(\App\Services\SaleCommissionPolicy::class)->syncParticipants($locked);
+            } elseif ($request->has('agents')) {
                 $locked->saleAgents()->sync($this->saleAgentsSyncPayload($request->input('agents', [])));
             }
             // The property observer runs before pivot sync. Capture the complete

@@ -15,7 +15,7 @@ final class ResultFactService
     public const CLOSING_FIELDS = [
         'moderation_status', 'sold_at', 'sale_agent_id', 'sale_user_id', 'actual_sale_price',
         'actual_sale_currency', 'rental_monthly_amount', 'rental_contract_amount', 'deal_fx_rate',
-        'company_commission_amount', 'company_commission_currency', 'agent_id', 'created_by',
+        'company_commission_amount', 'company_commission_currency', 'agent_id', 'created_by', 'sale_commission_policy', 'sale_commission_participants', 'received_commission_amount', 'received_commission_currency',
     ];
 
     /** Append revisions. Reopening never deletes the original closure or issued rewards. */
@@ -95,6 +95,11 @@ final class ResultFactService
 
     private function financialSnapshot(object $property, ?Collection $participants = null): array
     {
+        if ($property->moderation_status === 'sold' && ($property->sale_commission_policy ?? null)) {
+            $snapshot = app(\App\Services\SaleCommissionPolicy::class)->calculate($property);
+            $snapshot['participant_commissions'] = json_encode($snapshot['participant_commissions'], JSON_THROW_ON_ERROR);
+            return $snapshot;
+        }
         $participants ??= Schema::hasTable('property_agent_sales')
             ? DB::table('property_agent_sales')->where('property_id', $property->id)->orderBy('agent_id')->get()
             : collect();
@@ -160,42 +165,13 @@ final class ResultFactService
         return $this->withSalesCredits($facts);
     }
 
-    /** Expand each sale into its KPI shares before applying employee/group filters. */
+    /** Attribute one whole sale to its recorded seller before applying employee/group filters. */
     private function withSalesCredits(Collection $facts): Collection
     {
-        $legacySales = $facts->filter(fn ($fact) => $fact->kind === 'sale' && ($fact->sale_credits ?? null) === null);
-        $attribution = app(SalesAttributionService::class);
-        $properties = $legacySales->isNotEmpty() && Schema::hasTable('properties')
-            ? DB::table('properties')->whereIn('id', $legacySales->pluck('property_id'))
-                ->get(['id', ...$attribution->sellerColumns()])->keyBy('id') : collect();
-        $users = $properties->isNotEmpty()
-            ? User::whereIn('id', $properties->map(fn ($property) => $attribution->listingAgentId($property)))->get()->keyBy('id')
-            : collect();
-
-        return $facts->flatMap(function ($fact) use ($properties, $users) {
-            if ($fact->kind !== 'sale') {
-                return [$fact];
-            }
-            $credits = json_decode($fact->sale_credits ?? 'null', true);
-            if ($credits === null && ($property = $properties->get($fact->property_id))) {
-                // Older facts have no attribution snapshot; retain their recorded seller.
-                $property = (object) array_replace((array) $property, [
-                    'sale_agent_id' => $fact->user_id, 'sale_user_id' => $fact->user_id,
-                    'moderation_status' => 'sold',
-                ]);
-                $credits = $this->saleCreditRows($property, $fact, $users);
-            }
-            if (! $credits) {
-                return [$fact];
-            }
-
-            return array_map(fn ($credit) => (object) array_replace((array) $fact, $credit, [
-                // Counts are shared. The existing financial result belongs to the seller.
-                'amount_credit' => $credit['credit_role'] === 'listing_agent' ? 0 : 1,
-                'legacy_scope' => ($fact->legacy_scope ?? false)
-                    || (($fact->sale_credits ?? null) === null && $credit['credit_role'] === 'listing_agent'),
-            ]), $credits);
-        })->values();
+        // A saved fractional attribution is historical evidence, never the current count rule.
+        return $facts->map(fn ($fact) => $fact->kind === 'sale'
+            ? (object) array_replace((array) $fact, ['sale_credit' => 1.0, 'credit_role' => 'seller', 'amount_credit' => 1])
+            : $fact)->values();
     }
 
     private function saleCreditRows(object $property, object $fact, Collection $users, ?object $previous = null): array

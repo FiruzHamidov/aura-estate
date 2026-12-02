@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 final class RatingReport
 {
-    public const VERSION = 'aura-listing-attribution-tjs-v5';
+    public const VERSION = 'aura-sale-commission-v6';
 
     public function __construct(private RatingAccess $access, private ListingPerformance $listings) {}
 
@@ -54,16 +54,19 @@ final class RatingReport
                     $agents[$id] ??= ['agent_id' => $id, 'score_minor' => 0, '_deals' => [], '_branches' => [], 'missing_commission_count' => 0];
                     $agents[$id]['score_minor'] += $participant['credit_minor'] ?? 0;
                     $agents[$id]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
+                    $countsAsClosing = $closing['kind'] !== 'sale' || $id === $closing['closing_agent_id'];
                     if ($category === 'offices') {
                         $officeId = (int) ($participant['branch_id'] ?? 0);
                         $offices[$officeId] ??= ['office_id' => $officeId, 'score_minor' => 0, '_deals' => [], '_agents' => [], 'missing_commission_count' => 0];
                         $offices[$officeId]['score_minor'] += $participant['credit_minor'] ?? 0;
-                        $offices[$officeId]['_deals'][$closing['property_id']] = true;
+                        if ($countsAsClosing) $offices[$officeId]['_deals'][$closing['property_id']] = true;
                         $offices[$officeId]['_agents'][$id] = true;
                         $offices[$officeId]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
                     }
-                    $agents[$id]['_deals'][$closing['property_id']] = true;
-                    $visibleTransactions[$closing['property_id']] = true;
+                    if ($countsAsClosing) {
+                        $agents[$id]['_deals'][$closing['property_id']] = true;
+                        $visibleTransactions[$closing['property_id']] = true;
+                    }
                     if ($participant['branch_id']) {
                         $agents[$id]['_branches'][$participant['branch_id']] = true;
                     }
