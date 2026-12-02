@@ -4,6 +4,11 @@ namespace App\Support\Notifications;
 
 final class NotificationType
 {
+    public const OWNER_CALL_OVERDUE = 'owner_call_overdue';
+    public const OWNER_CALL_TRANSFERRED_IN = 'owner_call_transferred_in';
+    public const OWNER_CALL_TRANSFERRED_OUT = 'owner_call_transferred_out';
+    public const OWNER_CALL_NO_RECIPIENT = 'owner_call_no_recipient';
+
     public const LEAD_NEW = 'lead_new';
     public const LEAD_ASSIGNED = 'lead_assigned';
     public const LEAD_SLA_DUE_SOON = 'lead_sla_due_soon';
@@ -70,6 +75,10 @@ final class NotificationType
     public static function all(): array
     {
         return [
+            self::OWNER_CALL_OVERDUE,
+            self::OWNER_CALL_TRANSFERRED_IN,
+            self::OWNER_CALL_TRANSFERRED_OUT,
+            self::OWNER_CALL_NO_RECIPIENT,
             self::LEAD_NEW,
             self::LEAD_ASSIGNED,
             self::LEAD_SLA_DUE_SOON,

@@ -676,6 +676,10 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::patch('/deals/{deal}/move', [DealController::class, 'move'])->middleware('rop.branch.scope');
         Route::post('/deals/{deal}/claim', [DealController::class, 'claim']);
         Route::apiResource('deals', DealController::class)->middleware('rop.branch.scope');
+        Route::get('/crm/owner-calls', [\App\Http\Controllers\OwnerCallController::class, 'index'])->middleware('rop.branch.scope');
+        Route::get('/crm/owner-calls/statistics', [\App\Http\Controllers\OwnerCallController::class, 'statistics'])->middleware('rop.branch.scope');
+        Route::get('/crm/owner-calls/{property}/history', [\App\Http\Controllers\OwnerCallController::class, 'history'])->middleware('rop.branch.scope');
+        Route::post('/crm/owner-calls/{property}', [\App\Http\Controllers\OwnerCallController::class, 'store'])->middleware('rop.branch.scope');
         Route::get('/crm/property-control/report', [PropertyControlReportController::class, 'summary']);
         Route::get('/crm/property-control/export', [PropertyControlReportController::class, 'export']);
         Route::get('/crm/property-control/meta', [PropertyControlReportController::class, 'meta']);

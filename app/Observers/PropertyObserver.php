@@ -25,6 +25,11 @@ class PropertyObserver
         return Auth::id();
     }
 
+    public function saved(Property $property): void
+    {
+        app(\App\Services\Crm\OwnerCallService::class)->sync($property);
+    }
+
     public function saving(Property $property): void
     {
         if (

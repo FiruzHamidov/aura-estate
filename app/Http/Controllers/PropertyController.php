@@ -477,6 +477,7 @@ class PropertyController extends Controller
         if ($this->canAccessOwnerPrice($authUser, $property)) {
             $payload['owner_price'] = $property->owner_price;
         }
+        $payload['owner_call_control'] = app(\App\Services\Crm\OwnerCallService::class)->present($property, $authUser);
         $payload['responsible_agent'] = $this->serializeResponsibleAgent($property);
         $payload['branch_id'] = $this->resolvePropertyBranchId($property);
         $payload['branch_group_id'] = $this->resolvePropertyBranchGroupId($property);
@@ -842,7 +843,8 @@ class PropertyController extends Controller
         } elseif ($compact) {
             $page->getCollection()->load('agent:id,name,photo');
         }
-        $page->through(function (Property $property) use ($actor, $compact, $internal): array {
+        $callControls = $internal ? app(\App\Services\Crm\OwnerCallService::class)->forProperties($page->getCollection(), $actor) : [];
+        $page->through(function (Property $property) use ($actor, $compact, $internal, $callControls): array {
             if (! $internal) {
                 if (! $compact) {
                     return $this->publicProperties->presentCard($property);
@@ -880,6 +882,7 @@ class PropertyController extends Controller
             }
             $payload['agent_id'] = $property->agent_id;
             $payload['responsible_agent'] = $responsible;
+            $payload['owner_call_control'] = $callControls[$property->id] ?? null;
 
             return $payload;
         });
@@ -975,7 +978,8 @@ class PropertyController extends Controller
 
         $result->getCollection()->load('agent');
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
-        $result->through(function (Property $property) use ($visibility, $request): array {
+        $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
+        $result->through(function (Property $property) use ($visibility, $request, $callControls): array {
             $responsible = $property->agent?->only(['id', 'name', 'photo']);
             $property->unsetRelation('agent');
             $payload = $property->toArray();
@@ -983,6 +987,7 @@ class PropertyController extends Controller
                 $payload['owner_price'] = $property->owner_price;
             }
             return [...$payload, 'responsible_agent' => $responsible,
+                'owner_call_control' => $callControls[$property->id] ?? null,
                 'publication_visibility' => $visibility[$property->id]];
         });
 
