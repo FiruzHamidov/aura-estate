@@ -9,24 +9,28 @@ use Illuminate\Support\Str;
 
 final class RatingReport
 {
-    public const VERSION = 'aura-listing-participants-tjs-v4';
+    public const VERSION = 'aura-listing-attribution-tjs-v5';
 
     public function __construct(private RatingAccess $access, private ListingPerformance $listings) {}
 
     public function build(User $actor, string $month, string $category, ?string $requestedScope): array
     {
         $scope = $this->access->resolve($actor, $requestedScope);
+        abort_if($category === 'offices' && $scope === 'own', 403, 'Для рейтинга офисов нужен доступ к результатам группы или филиала.');
 
         return DB::transaction(function () use ($actor, $month, $category, $scope) {
             $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
             $now = CarbonImmutable::now('Asia/Dushanbe');
             $asOf = $now->utc()->toIso8601String();
             $agents = [];
+            $offices = [];
             $details = [];
             $visibleTransactions = [];
             $incomplete = [];
+            $undated = [];
+            $periodIncomplete = [];
             $invalidFx = [];
-            foreach ($this->listings->forMonth($month) as $closing) {
+            foreach ($this->listings->forMonth($month, $category) as $closing) {
                 foreach ($closing['participants'] as $participant) {
                     if (! $participant['agent_id'] || ! $this->access->matches($actor, $participant, $scope)
                         || ! $this->listings->matchesCategory($closing, $participant, $category)) {
@@ -36,14 +40,28 @@ final class RatingReport
                         $incomplete[$closing['property_id']] = true;
                     }
                     if (! $closing['closed_at']) {
+                        $undated[$closing['property_id']] = true;
+
                         continue;
+                    }
+                    if ($participant['credit_minor'] === null) {
+                        $periodIncomplete[$closing['property_id']] = true;
                     }
                     if ($participant['commission_issue'] === 'invalid_fx_rate') {
                         $invalidFx[$closing['property_id']] = true;
                     }
                     $id = $participant['agent_id'];
-                    $agents[$id] ??= ['agent_id' => $id, 'score_minor' => 0, '_deals' => [], '_branches' => []];
+                    $agents[$id] ??= ['agent_id' => $id, 'score_minor' => 0, '_deals' => [], '_branches' => [], 'missing_commission_count' => 0];
                     $agents[$id]['score_minor'] += $participant['credit_minor'] ?? 0;
+                    $agents[$id]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
+                    if ($category === 'offices') {
+                        $officeId = (int) ($participant['branch_id'] ?? 0);
+                        $offices[$officeId] ??= ['office_id' => $officeId, 'score_minor' => 0, '_deals' => [], '_agents' => [], 'missing_commission_count' => 0];
+                        $offices[$officeId]['score_minor'] += $participant['credit_minor'] ?? 0;
+                        $offices[$officeId]['_deals'][$closing['property_id']] = true;
+                        $offices[$officeId]['_agents'][$id] = true;
+                        $offices[$officeId]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
+                    }
                     $agents[$id]['_deals'][$closing['property_id']] = true;
                     $visibleTransactions[$closing['property_id']] = true;
                     if ($participant['branch_id']) {
@@ -65,20 +83,31 @@ final class RatingReport
                 $user = $users->get($id);
                 $rows[] = ['agent_id' => $id, 'name' => $user?->name ?? 'Бывший сотрудник', 'photo' => $user?->photo ?? null,
                     'offices' => array_values(array_map(fn ($b) => $branches[$b] ?? 'Архивный филиал', array_keys($row['_branches']))),
-                    'score_minor' => $row['score_minor'], 'deal_count' => count($row['_deals']),
+                    'score_minor' => $row['score_minor'], 'deal_count' => count($row['_deals']), 'missing_commission_count' => $row['missing_commission_count'],
                     'profile_url' => $user && $user->status === 'active' && in_array($user->role_id, $publicRoles) ? '/about/team/'.$id : null, 'can_view_details' => $actor->hasPermission('agent_rating.details'),
                     'previous_rank' => null, 'delta_rank' => null, 'is_new' => false];
             }
             $rows = CommissionMath::rank($rows);
+            $officeRows = [];
+            foreach ($offices as $id => $office) {
+                $officeRows[] = ['office_id' => $id, 'name' => $id ? ($branches[$id] ?? 'Архивный филиал') : 'Без офиса',
+                    'score_minor' => $office['score_minor'], 'deal_count' => count($office['_deals']),
+                    'agent_count' => count($office['_agents']), 'missing_commission_count' => $office['missing_commission_count'],
+                    'previous_rank' => null, 'delta_rank' => null, 'is_new' => false];
+            }
+            $officeRows = CommissionMath::rank($officeRows, 'office_id');
+            $rankingKey = $category === 'offices' ? 'office_rows' : 'rows';
+            $idKey = $category === 'offices' ? 'office_id' : 'agent_id';
+            $ranking = $category === 'offices' ? $officeRows : $rows;
             $comparisonKey = hash('sha256', json_encode([$scope, $category, self::VERSION, $this->access->fingerprint($actor)]));
             $elapsed = $month === $now->format('Y-m') ? (int) $start->diffInMinutes($now) : 100000;
             // Only observed snapshots are comparable; never rebuild a historical position with today's corrections.
             $previousMonth = $start->subMonth()->format('Y-m');
             $previous = DB::table('agent_rating_snapshots')->where('comparison_key', $comparisonKey)->where('month', $previousMonth)
                 ->where('elapsed_minute', $elapsed)->where('created_at', '<', $start->utc())->oldest('created_at')->first();
-            $oldRows = $previous ? collect($this->payloadOf($previous)['rows'])->keyBy('agent_id') : collect();
-            foreach ($rows as &$row) {
-                $before = $oldRows->get($row['agent_id']);
+            $oldRows = $previous ? collect($this->payloadOf($previous)[$rankingKey] ?? [])->keyBy($idKey) : collect();
+            foreach ($ranking as &$row) {
+                $before = $oldRows->get($row[$idKey]);
                 $row['previous_rank'] = $before['rank'] ?? null;
                 $row['delta_rank'] = $row['rank'] && $row['previous_rank'] ? $row['previous_rank'] - $row['rank'] : null;
                 $row['is_new'] = (bool) ($previous && $row['rank'] && ! ($before['rank'] ?? null));
@@ -91,6 +120,11 @@ final class RatingReport
                 }
             }
             unset($row);
+            if ($category === 'offices') {
+                $officeRows = $ranking;
+            } else {
+                $rows = $ranking;
+            }
             $excluded = count($incomplete);
             $me = collect($rows)->firstWhere('agent_id', $actor->id) ?? ['agent_id' => $actor->id, 'name' => $actor->name, 'photo' => $actor->photo,
                 'offices' => [], 'score_minor' => 0, 'deal_count' => 0, 'rank' => null, 'shared_rank' => false,
@@ -99,16 +133,17 @@ final class RatingReport
             $summary = null;
             if ($overview) {
                 $summary = ['score_minor' => array_sum(array_column($rows, 'score_minor')), 'deal_count' => count($visibleTransactions),
-                    'agent_count' => count($rows), 'recorded_unranked_minor' => 0, 'recorded_unranked_count' => 0];
+                    'agent_count' => count($rows), 'office_count' => count($officeRows), 'missing_commission_count' => array_sum(array_column($rows, 'missing_commission_count')), 'recorded_unranked_minor' => 0, 'recorded_unranked_count' => 0];
             }
             $payload = ['snapshot_id' => (string) Str::uuid(), 'rules_version' => self::VERSION, 'period' => $month,
                 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'scope' => $scope, 'scopes' => $this->access->scopes($actor),
                 'category' => $category, 'as_of' => $asOf, 'status' => 'provisional', 'data_source' => 'listing_participants',
                 'period_version' => 0, 'data_quality' => $excluded ? 'partial' : 'complete', 'excluded_count' => $excluded, 'pending_count' => 0,
-                'invalid_fx_count' => count($invalidFx),
-                'total_ranked' => $scope === 'own' ? null : count(array_filter($rows, fn ($r) => $r['rank'] !== null)), 'cutoff_rank' => 15,
-                'summary' => $summary, 'show_personal_result' => ! $overview || $me['deal_count'] > 0,
-                'leaders' => $scope === 'own' ? [] : array_values(array_filter($rows, fn ($r) => $r['rank'] === 1)), 'rows' => $rows, 'me' => $me,
+                'invalid_fx_count' => count($invalidFx), 'undated_count' => count($undated), 'period_incomplete_count' => count($periodIncomplete),
+                'unranked_count' => count(array_filter($ranking, fn ($r) => $r['rank'] === null)),
+                'total_ranked' => $scope === 'own' ? null : count(array_filter($ranking, fn ($r) => $r['rank'] !== null)), 'cutoff_rank' => 15,
+                'summary' => $summary, 'show_personal_result' => $category !== 'offices' && (! $overview || $me['deal_count'] > 0),
+                'leaders' => $scope === 'own' || $category === 'offices' ? [] : array_values(array_filter($rows, fn ($r) => $r['rank'] === 1)), 'rows' => $category === 'offices' ? [] : $rows, 'office_rows' => $officeRows, 'me' => $me,
                 'capabilities' => ['peers' => $scope !== 'own', 'prepare' => false,
                     'confirm' => false, 'close' => false, 'reopen' => false], '_details' => $details];
             $content = $payload;
@@ -152,8 +187,13 @@ final class RatingReport
     public function publicPayload(array $payload, bool $all = false, int $offset = 0): array
     {
         unset($payload['_details']);
-        $rows = $all ? $payload['rows'] : array_values(array_filter($payload['rows'], fn ($r) => $r['rank'] !== null && $r['rank'] <= 15));
-        $payload['rows'] = $all ? array_slice($rows, $offset, 50) : $rows;
+        $key = $payload['category'] === 'offices' ? 'office_rows' : 'rows';
+        $rows = $all ? $payload[$key] : array_values(array_filter($payload[$key], fn ($r) => $r['rank'] !== null && $r['rank'] <= 15));
+        // Keep actual closings visible when commissions are missing; never assign an invented place.
+        if (! $all && $rows === []) {
+            $rows = array_slice($payload[$key], 0, 15);
+        }
+        $payload[$key] = $all ? array_slice($rows, $offset, 50) : $rows;
         $payload['next_cursor'] = $all && count($rows) > $offset + 50 ? $offset + 50 : null;
 
         return $payload;
@@ -162,6 +202,7 @@ final class RatingReport
     public function breakdown(User $actor, array $snapshot, int $agentId): array
     {
         abort_unless($actor->hasPermission('agent_rating.details'), 403);
+        abort_if($snapshot['category'] === 'offices', 404);
         $rows = $snapshot['_details'][$agentId] ?? [];
         $visible = [];
         $hidden = 0;

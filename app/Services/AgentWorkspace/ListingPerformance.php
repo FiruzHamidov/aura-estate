@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Schema;
 /** The moderation participant list is the authority for agent commissions. */
 final class ListingPerformance
 {
-    public function forMonth(string $month): Collection
+    public function forMonth(string $month, string $category = 'all'): Collection
     {
         $zone = config('app.timezone', 'Asia/Dushanbe');
         $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
@@ -37,11 +37,21 @@ final class ListingPerformance
             ? DB::table('property_agent_sales')->whereIn('property_id', $properties->pluck('id'))->orderBy('id')->get()->groupBy('property_id')
             : collect();
         $attribution = app(SalesAttributionService::class);
-        $userIds = $participants->flatten(1)->pluck('agent_id')->merge($properties->map(fn ($p) => $attribution->primarySellerId($p)));
+        $userIds = $participants->flatten(1)->pluck('agent_id')->merge($properties->map(fn ($p) => $attribution->primarySellerId($p)))
+            ->merge($properties->map(fn ($p) => $attribution->listingAgentId($p)));
         $users = DB::table('users')->whereIn('id', $userIds)->get(['id', 'branch_id', 'branch_group_id'])->keyBy('id');
 
-        return $properties->map(function ($property) use ($participants, $users, $attribution, $zone) {
+        return $properties->map(function ($property) use ($participants, $users, $attribution, $zone, $category) {
             $members = $participants->get($property->id, collect());
+            $listingAgentId = $attribution->listingAgentId($property);
+            $closingAgentId = $attribution->primarySellerId($property);
+            if (in_array($category, ['listing', 'closing'], true)) {
+                $agentId = $category === 'listing' ? $listingAgentId : $closingAgentId;
+                $members = $members->where('agent_id', $agentId);
+                if ($members->isEmpty()) {
+                    $members = collect([(object) ['agent_id' => $agentId, 'role' => $category]]);
+                }
+            }
             if ($members->isEmpty()) {
                 // Legacy/rental closings still count; never invent an agent commission
                 // from the company's income or from the property's asking price.
@@ -61,6 +71,7 @@ final class ListingPerformance
             })->all();
 
             return ['transaction_id' => (int) $property->id, 'property_id' => (int) $property->id,
+                'listing_agent_id' => $listingAgentId, 'closing_agent_id' => $closingAgentId,
                 'kind' => $property->moderation_status === 'sold' ? 'sale' : 'rental',
                 'closed_at' => $property->sold_at ? CarbonImmutable::parse($property->sold_at, $zone)->utc()->toDateTimeString() : null,
                 'fx_rate' => isset($property->deal_fx_rate) ? (string) $property->deal_fx_rate : null, 'participants' => $rows];
@@ -87,6 +98,8 @@ final class ListingPerformance
     public function matchesCategory(array $closing, array $participant, string $category): bool
     {
         return match ($category) {
+            'listing' => $closing['kind'] === 'sale' && $participant['agent_id'] === $closing['listing_agent_id'],
+            'closing' => $closing['kind'] === 'sale' && $participant['agent_id'] === $closing['closing_agent_id'],
             'rental' => $closing['kind'] === 'rental',
             'main', 'assistant', 'partner' => $participant['role'] === $category,
             default => true,

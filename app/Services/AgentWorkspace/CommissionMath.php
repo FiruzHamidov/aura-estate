@@ -71,9 +71,9 @@ final class CommissionMath
         return $participants;
     }
 
-    public static function rank(array $rows): array
+    public static function rank(array $rows, string $idKey = 'agent_id'): array
     {
-        usort($rows, fn ($a, $b) => ($b['score_minor'] <=> $a['score_minor']) ?: ($b['deal_count'] <=> $a['deal_count']) ?: ($a['agent_id'] <=> $b['agent_id']));
+        usort($rows, fn ($a, $b) => ($b['score_minor'] <=> $a['score_minor']) ?: ($b['deal_count'] <=> $a['deal_count']) ?: ($a[$idKey] <=> $b[$idKey]));
         $previous = null;
         $rank = null;
         $counts = array_count_values(array_column($rows, 'score_minor'));
