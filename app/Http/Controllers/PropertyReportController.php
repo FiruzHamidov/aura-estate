@@ -34,6 +34,20 @@ class PropertyReportController extends Controller
             ->header('Cache-Control', 'private, no-store');
     }
 
+    /** Scoped sales attribution and object drilldown for group leaders. */
+    public function groupSales(Request $request, \App\Services\GroupSalesReport $report)
+    {
+        $filters = $request->validate([
+            'details_key' => ['nullable', 'string', 'regex:/^[0-9]+:[0-9]+:[0-9]+$/'],
+            'page' => 'nullable|integer|min:1|max:100000',
+            'date_from' => 'required|date_format:Y-m-d',
+            'date_to' => 'required|date_format:Y-m-d|after_or_equal:date_from',
+            'branch_id' => 'nullable|integer|min:1', 'source_group_id' => 'nullable|integer|min:1',
+            'seller_group_id' => 'nullable|integer|min:1', 'relation' => 'nullable|in:all,own,other,unknown',
+        ]);
+        return response()->json($report->build($request->user(), array_filter($filters, fn ($v) => $v !== null)));
+    }
+
     /** One complete, scoped dataset for the employee table and its export. */
     public function employees(Request $request, \App\Services\KpiModuleService $kpi)
     {
