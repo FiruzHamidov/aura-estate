@@ -214,10 +214,13 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertJsonPath('summary.score_minor', 280000)->assertJsonPath('summary.deal_count', 1)
             ->assertJsonPath('summary.agent_count', 2)->assertJsonPath('rows.0.agent_id', $this->agent->id)
             ->assertJsonPath('rows.1.agent_id', $helper->id)->assertJsonPath('rows.1.score_minor', 80000)
+            ->assertJsonPath('rows.0.deal_count', 1)->assertJsonPath('rows.1.deal_count', 0)
             ->assertJsonPath('show_personal_result', false);
         $this->getJson('/api/agent-ratings/'.$helper->id.'/breakdown?snapshot_id='.$response->json('snapshot_id'))
             ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.role', 'assistant')
-            ->assertJsonPath('total_minor', 80000);
+            ->assertJsonPath('total_minor', 80000)->assertJsonPath('rows.0.counts_as_deal', false);
+        $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$response->json('snapshot_id'))
+            ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.counts_as_deal', true);
         $this->getJson('/api/agent-ratings/rules?version='.$response->json('rules_version'))
             ->assertOk()->assertJsonPath('version', 'aura-sale-commission-v6');
         self::assertSame(0, DB::table('agent_rating_sources')->count());

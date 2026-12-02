@@ -75,6 +75,7 @@ final class RatingReport
                         'commission' => $participant['commission'], 'currency' => $participant['currency'],
                         'fx_rate' => $closing['fx_rate'], 'role' => $participant['role'],
                         'credit_minor' => $participant['credit_minor'], 'commission_issue' => $participant['commission_issue'],
+                        'counts_as_deal' => $countsAsClosing,
                         'source' => 'listing_participant'];
                 }
             }
