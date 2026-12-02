@@ -1032,9 +1032,10 @@ class NotificationService
             'no_recipient' => ['Нужна помощь РОП', 'Срок звонка истёк. Для передачи объекта нет подходящего активного агента.'],
             default => ['Пора позвонить владельцу', 'Срок 10 дней истёк. Отметьте разговор в CRM до даты автоматической передачи.'],
         };
+        $body = 'Объект #'.$property->id.'. '.$body;
         $this->notifyUsers([$recipient], 'owner_call_'.$event, $title, $body, $property, null, [
             'channels' => [NotificationChannel::IN_APP, NotificationChannel::PUSH],
-            'action_url' => '/profile/crm/owner-calls?property_id='.$property->id,
+            'action_url' => $event === 'transferred_out' ? '/profile/crm/owner-calls' : '/profile/crm/owner-calls?property_id='.$property->id,
             'action_type' => 'open_owner_calls',
             'dedupe_key' => $key, 'quiet_window_minutes' => 525600,
             'data' => ['property_id' => $property->id, 'event' => $event],

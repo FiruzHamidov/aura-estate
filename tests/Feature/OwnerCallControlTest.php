@@ -189,4 +189,126 @@ class OwnerCallControlTest extends TestCase
         app(OwnerCallService::class)->sync($p);
         $this->assertSame('current', app(OwnerCallService::class)->present($p, $a)['status']);
     }
+
+    public function test_scheduler_warns_once_then_transfers_once_and_persists_delivery_work(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $p = $this->property($a);
+        $notifier = \Mockery::mock(\App\Services\NotificationService::class);
+        $notifier->shouldReceive('notifyOwnerCallControl')->once()->withArgs(fn ($user, $property, $event) => $user->id === $a->id && $event === 'overdue');
+        $notifier->shouldReceive('notifyOwnerCallControl')->once()->withArgs(fn ($user, $property, $event) => $user->id === $a->id && $event === 'transferred_out');
+        $notifier->shouldReceive('notifyOwnerCallControl')->once()->withArgs(fn ($user, $property, $event) => $user->id === $b->id && $event === 'transferred_in');
+        $this->app->instance(\App\Services\NotificationService::class, $notifier);
+        $this->travel(10)->days();
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->assertDatabaseCount('property_call_violations', 1);
+        $this->assertSame($a->id, $p->fresh()->agent_id);
+        $this->travel(3)->days();
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->assertSame($b->id, $p->fresh()->agent_id);
+        $this->assertDatabaseCount('property_call_transfers', 1);
+        $this->assertSame(0, DB::table('property_call_notices')->whereNull('delivered_at')->count());
+    }
+
+    public function test_new_assignment_stays_yellow_after_unanswered_attempt_and_clears_after_conversation(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $p = $this->property($a);
+        $this->travel(13)->days();
+        app(OwnerCallTransferService::class)->transfer($p->id);
+        $p->refresh();
+        $this->recordCall($p, $b, 'no_answer');
+        $this->assertSame('new_assignment', app(OwnerCallService::class)->present($p, $b)['status']);
+        $this->recordCall($p, $b);
+        $this->assertSame('current', app(OwnerCallService::class)->present($p, $b)['status']);
+    }
+
+    public function test_colleague_cannot_record_call_and_stale_responsibility_cannot_be_overwritten(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $p = $this->property($a);
+        try {
+            $this->recordCall($p, $b);
+            $this->fail('Colleague must be rejected');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+        $this->assertDatabaseCount('property_owner_calls', 0);
+        $this->travel(13)->days();
+        app(OwnerCallTransferService::class)->transfer($p->id);
+        try {
+            $this->recordCall($p, $a);
+            $this->fail('Stale ownership must be rejected');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertContains($e->getStatusCode(), [403, 409]);
+        }
+        $this->assertDatabaseCount('property_owner_calls', 0);
+    }
+
+    public function test_http_api_enforces_scope_validates_input_and_reports_receipts(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $p = $this->property($a);
+        $this->actingAs($a)->getJson('/api/crm/owner-calls')->assertOk()->assertJsonPath('data.0.id', $p->id);
+        $this->actingAs($b)->getJson('/api/crm/owner-calls')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/crm/owner-calls/'.$p->id.'/history')->assertForbidden();
+        $payload = ['request_id' => (string) Str::uuid(), 'responsible_agent_id' => $a->id,
+            'outcome' => 'connected', 'note' => 'Объявление актуально'];
+        $this->postJson('/api/crm/owner-calls/'.$p->id, $payload)->assertForbidden();
+        $this->actingAs($a)->postJson('/api/crm/owner-calls/'.$p->id, [...$payload, 'note' => '   '])->assertUnprocessable();
+        $this->postJson('/api/crm/owner-calls/'.$p->id, $payload)->assertCreated();
+        $this->postJson('/api/crm/owner-calls/'.$p->id, $payload)->assertCreated();
+        $this->assertDatabaseCount('property_owner_calls', 1);
+        $this->getJson('/api/crm/owner-calls/'.$p->id.'/history')->assertOk()->assertJsonCount(1, 'data');
+        $this->withHeader('X-Aura-Client-Presentation', '1')->getJson('/api/crm/owner-calls')->assertForbidden();
+        $this->flushHeaders();
+        $this->travel(13)->days();
+        app(OwnerCallService::class)->recordViolation($p);
+        app(OwnerCallTransferService::class)->transfer($p->id);
+        $this->actingAs($b)->getJson('/api/crm/owner-calls/statistics')->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.agent_id', $b->id)->assertJsonPath('data.0.received', 1);
+        $this->actingAs($a)->getJson('/api/crm/owner-calls/statistics')->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.lost', 1)->assertJsonPath('data.0.violations', 1);
+    }
+
+    public function test_clean_candidate_wins_over_agent_with_red_object_and_transfer_history(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $c = $this->agent();
+        $clean = $this->agent();
+        $p = $this->property($a);
+        $this->property($b);
+        DB::table('property_call_transfers')->insert(['property_id' => null, 'from_agent_id' => $c->id,
+            'to_agent_id' => $b->id, 'branch_id' => 1, 'branch_group_id' => 1, 'created_at' => now()]);
+        $this->travel(13)->days();
+        $this->assertTrue(app(OwnerCallTransferService::class)->transfer($p->id));
+        $this->assertSame($clean->id, $p->fresh()->agent_id);
+    }
+
+    public function test_failed_notification_is_retried_without_repeating_transfer(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $p = $this->property($a);
+        $this->travel(13)->days();
+        $notifier = \Mockery::mock(\App\Services\NotificationService::class);
+        $notifier->shouldReceive('notifyOwnerCallControl')->andThrow(new \RuntimeException('Queue unavailable'));
+        $this->app->instance(\App\Services\NotificationService::class, $notifier);
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->assertDatabaseCount('property_call_transfers', 1);
+        $this->assertSame(2, DB::table('property_call_notices')->whereNull('delivered_at')->count());
+        $retry = \Mockery::mock(\App\Services\NotificationService::class);
+        $retry->shouldReceive('notifyOwnerCallControl')->twice();
+        $this->app->instance(\App\Services\NotificationService::class, $retry);
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->assertDatabaseCount('property_call_transfers', 1);
+        $this->assertSame(0, DB::table('property_call_notices')->whereNull('delivered_at')->count());
+    }
 }

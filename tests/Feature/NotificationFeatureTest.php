@@ -718,6 +718,31 @@ class NotificationFeatureTest extends TestCase
         $this->travelBack();
     }
 
+    public function test_owner_call_events_create_in_app_notifications_and_enqueue_push(): void
+    {
+        Queue::fake();
+        $branch = Branch::create(['name' => 'Central']);
+        $role = Role::create(['name' => 'Agent', 'slug' => 'agent']);
+        $sender = $this->createUser($role, $branch, 'Former agent');
+        $receiver = $this->createUser($role, $branch, 'New agent');
+        $property = new \App\Models\Property;
+        $property->forceFill(['id' => 101, 'title' => 'Test property', 'branch_id' => $branch->id]);
+        $service = app(NotificationService::class);
+        $service->notifyOwnerCallControl($sender, $property, 'overdue', 'deadline:101');
+        $service->notifyOwnerCallControl($sender, $property, 'transferred_out', 'transfer:101:out');
+        $service->notifyOwnerCallControl($receiver, $property, 'transferred_in', 'transfer:101:in');
+        $this->assertDatabaseCount('notifications', 3);
+        $incoming = Notification::where('type', 'owner_call_transferred_in')->firstOrFail();
+        $this->assertSame($receiver->id, $incoming->user_id);
+        $this->assertContains('push', $incoming->channels);
+        $this->assertContains('in_app', $incoming->channels);
+        $this->assertStringContainsString('/profile/crm/owner-calls?property_id=101', $incoming->action_url);
+        $this->assertStringContainsString('#101', $incoming->body);
+        $outgoing = Notification::where('type', 'owner_call_transferred_out')->firstOrFail();
+        $this->assertStringEndsWith('/profile/crm/owner-calls', $outgoing->action_url);
+        Queue::assertPushed(SendFirebasePushNotification::class, 3);
+    }
+
     private function createUser(Role $role, Branch $branch, string $name): User
     {
         return User::create([

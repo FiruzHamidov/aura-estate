@@ -19,6 +19,11 @@ class EnsureUserIsNotClient
             return $next($request);
         }
 
+        if ($action && str_starts_with($action, \App\Http\Controllers\OwnerCallController::class.'@')) {
+            abort_unless($user && app(\App\Services\Crm\OwnerCallAccess::class)->enabled($user), 403, 'FORBIDDEN_ACTION');
+            return $next($request);
+        }
+
         // Only audited property actions may replace the legacy role gate.
         // Controllers/services still enforce the operation, record scope and fresh write checks.
         foreach ($this->propertyActionGrants($action) as $permission) {
