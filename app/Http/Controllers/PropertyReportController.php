@@ -179,6 +179,12 @@ class PropertyReportController extends Controller
             $row['rented'] = $byStatus['rented'];
             $row['sold_by_owner'] = $byStatus['sold_by_owner'];
             $row['by_status'] = $byStatus;
+            $row['listing_statuses'] = [
+                'pending' => $byStatus['pending'],
+                'published_sale' => $items->where('moderation_status', 'approved')->where('offer_type', 'sale')->count(),
+                'published_rent' => $items->where('moderation_status', 'approved')->where('offer_type', 'rent')->count(),
+                'sold' => $byStatus['sold'],
+            ];
             $row['contracts'] = $byContract;
             $row['properties'] = $items->map(fn ($p) => [
                 'id' => (int) $p->id, 'status' => $p->moderation_status ?: 'unknown',
@@ -222,8 +228,8 @@ class PropertyReportController extends Controller
         foreach (['total_properties', 'objects', 'approved', 'shows', 'clients', 'calls', 'ads', 'sales', 'rented', 'sold_by_owner'] as $key) {
             $totals[$key] = $rows->contains(fn ($row) => $row[$key] === null) ? null : $rows->sum($key);
         }
-        foreach (['by_status', 'contracts'] as $key) {
-            $totals[$key] = array_fill_keys($key === 'by_status' ? $statuses : $contracts, 0);
+        foreach (['by_status' => $statuses, 'contracts' => $contracts, 'listing_statuses' => ['pending', 'published_sale', 'published_rent', 'sold']] as $key => $categories) {
+            $totals[$key] = array_fill_keys($categories, 0);
             foreach ($rows as $row) foreach ($row[$key] as $category => $count) {
                 $totals[$key][$category] = ($totals[$key][$category] ?? 0) + $count;
             }

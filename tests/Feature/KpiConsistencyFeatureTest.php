@@ -282,6 +282,26 @@ class KpiConsistencyFeatureTest extends TestCase
         $this->assertNotContains($seller->id, array_column($rows, 'employee_id'));
     }
 
+    public function test_employee_listing_statuses_split_publications_and_keep_other_inventory(): void
+    {
+        [, $agent, $branch, $group] = $this->fixture();
+        $this->employeeReportProperties();
+        foreach ([['pending', 'sale'], ['approved', 'sale'], ['approved', 'rent'], ['approved', 'rent'], ['sold', 'sale'], ['deleted', 'sale'], ['rented', 'rent']] as [$status, $offer]) {
+            \DB::table('properties')->insert(['moderation_status' => $status, 'offer_type' => $offer,
+                'created_by' => $agent->id, 'agent_id' => $agent->id, 'sale_agent_id' => $agent->id,
+                'branch_id' => $branch->id, 'branch_group_id' => $group->id,
+                'created_at' => '2026-10-10 10:00:00', 'sold_at' => '2026-10-12 10:00:00']);
+        }
+        $expected = ['pending' => 1, 'published_sale' => 1, 'published_rent' => 2, 'sold' => 1];
+        $url = '/api/reports/employees?date_from=2026-10-01&date_to=2026-10-31&agent_id='.$agent->id;
+        $this->getJson($url)->assertOk()->assertJsonPath('data.0.listing_statuses', $expected)
+            ->assertJsonPath('totals.listing_statuses', $expected)->assertJsonPath('totals.total_properties', 7)
+            ->assertJsonPath('totals.by_status.deleted', 1)->assertJsonPath('totals.by_status.rented', 1);
+        $this->getJson($url.'&offer_type=sale')->assertOk()
+            ->assertJsonPath('totals.listing_statuses.published_rent', 0)
+            ->assertJsonPath('totals.listing_statuses.published_sale', 1);
+    }
+
     public function test_unified_employee_report_counts_same_complete_rows_and_preserves_canonical_kpi(): void
     {
         [, $author, $branch, $group] = $this->fixture();
