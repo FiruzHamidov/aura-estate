@@ -3616,7 +3616,8 @@ class PropertyController extends Controller
                     'pivot' => [
                         'role' => $agent['role'] ?? 'assistant',
                         'agent_commission_amount' => $agent['commission_amount'] ?? null,
-                        'agent_commission_currency' => $agent['commission_currency'] ?? 'TJS',
+                        // Older web/mobile clients sent a hidden USD default for amounts entered in somoni.
+                        'agent_commission_currency' => 'TJS',
                         'agent_paid_at' => $agent['paid_at'] ?? null,
                     ],
                 ];

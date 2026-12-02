@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 
 final class RatingReport
 {
-    public const VERSION = 'aura-listing-participants-v3';
+    public const VERSION = 'aura-listing-participants-tjs-v4';
 
     public function __construct(private RatingAccess $access, private ListingPerformance $listings) {}
 
@@ -135,7 +135,10 @@ final class RatingReport
         abort_unless($row, 404, 'Снимок рейтинга не найден.');
         abort_unless(hash_equals($row->access_hash, $this->access->fingerprint($actor)), 403, 'Права изменились. Обновите рейтинг.');
 
-        return $this->payloadOf($row);
+        $payload = $this->payloadOf($row);
+        abort_unless(($payload['rules_version'] ?? null) === self::VERSION, 410, 'Правила расчёта обновлены. Обновите рейтинг.');
+
+        return $payload;
     }
 
     private function payloadOf(object $snapshot): array

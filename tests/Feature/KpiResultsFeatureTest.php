@@ -981,7 +981,7 @@ class KpiResultsFeatureTest extends TestCase
         DB::table('property_agent_sales')->insert(['property_id' => $p->id, 'agent_id' => $this->agent->id,
             'agent_commission_amount' => 800, 'agent_commission_currency' => 'USD']);
         $facts->record($p, 'participant-added', financialChangeOnly: true);
-        $this->assertEquals(20000, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        $this->assertEquals(12800, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
         $facts->record($p, 'no-change', financialChangeOnly: true);
         $this->assertDatabaseCount('kpi_result_facts', 2);
         DB::table('property_agent_sales')->update(['agent_commission_amount' => 0]);

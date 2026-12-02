@@ -219,7 +219,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.role', 'assistant')
             ->assertJsonPath('total_minor', 80000);
         $this->getJson('/api/agent-ratings/rules?version='.$response->json('rules_version'))
-            ->assertOk()->assertJsonPath('version', 'aura-listing-participants-v3');
+            ->assertOk()->assertJsonPath('version', 'aura-listing-participants-tjs-v4');
         self::assertSame(0, DB::table('agent_rating_sources')->count());
         self::assertSame(0, DB::table('agent_rating_approvals')->count());
     }
@@ -259,7 +259,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings?month=2026-11&scope=branch:999')->assertForbidden();
     }
 
-    public function test_missing_commissions_or_fx_do_not_hide_closed_listing_counts(): void
+    public function test_missing_commissions_do_not_hide_closings_and_somoni_needs_no_rate(): void
     {
         $p = $this->property();
         $this->participant($p, $this->agent, null);
@@ -269,8 +269,8 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->participant($zero, $this->agent, '0', 'main', 'USD');
         $this->property(); // legacy closing without participants
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
-            ->assertJsonPath('summary.deal_count', 4)->assertJsonPath('summary.score_minor', 0)
-            ->assertJsonPath('excluded_count', 3)->assertJsonPath('data_quality', 'partial')->assertJsonCount(0, 'rows');
+            ->assertJsonPath('summary.deal_count', 4)->assertJsonPath('summary.score_minor', 10000)
+            ->assertJsonPath('excluded_count', 2)->assertJsonPath('data_quality', 'partial')->assertJsonCount(1, 'rows');
         Sanctum::actingAs($this->agent);
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
         self::assertSame(4, $metrics['deals']['value']);
@@ -281,52 +281,115 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertOk()->assertJsonPath('rows.0.credit_minor', null)->assertJsonPath('rows.2.credit_minor', 0);
     }
 
-    public function test_dollar_commissions_use_saved_fractional_rate_and_ignore_company_income(): void
+    public function test_legacy_usd_label_means_entered_somoni_and_does_not_use_company_income(): void
     {
         $p = $this->property(['deal_fx_rate' => '10.12345678', 'company_commission_amount' => '99999']);
         $this->participant($p, $this->agent, '10.01', 'main', 'USD');
-        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('summary.score_minor', 10134);
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('summary.score_minor', 1001);
     }
 
-    public function test_invalid_rates_do_not_inflate_rating_or_dashboard_and_do_not_hide_closings(): void
+    public function test_rates_do_not_change_somoni_commissions_in_rating_or_dashboard(): void
     {
-        foreach ([['2000', '18500'], ['928', '7185']] as [$rate, $amount]) {
+        foreach ([null, '2000', '928', '9.25'] as $rate) {
             $property = $this->property(['deal_fx_rate' => $rate]);
-            $this->participant($property, $this->agent, $amount, 'main', 'USD');
+            $this->participant($property, $this->agent, '100.25', 'main', 'USD');
         }
-        $valid = $this->property(['deal_fx_rate' => '10.12345678']);
-        $this->participant($valid, $this->agent, '10.01', 'main', 'USD');
-        // TJS and explicit zero commissions need no currency conversion.
-        $local = $this->property(['deal_fx_rate' => '2000']);
-        $this->participant($local, $this->agent, '500', 'main', 'TJS');
-        $zero = $this->property(['deal_fx_rate' => '2000']);
-        $this->participant($zero, $this->agent, '0', 'main', 'USD');
         $result = $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
-            ->assertJsonPath('summary.score_minor', 60134)->assertJsonPath('summary.deal_count', 5)
-            ->assertJsonPath('invalid_fx_count', 2)->assertJsonPath('excluded_count', 2)
-            ->assertJsonPath('data_quality', 'partial');
+            ->assertJsonPath('summary.score_minor', 40100)->assertJsonPath('summary.deal_count', 4)
+            ->assertJsonPath('invalid_fx_count', 0)->assertJsonPath('excluded_count', 0)
+            ->assertJsonPath('data_quality', 'complete');
         $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$result->json('snapshot_id'))
-            ->assertOk()->assertJsonPath('total_minor', 60134)
-            ->assertJsonPath('rows.0.credit_minor', null)->assertJsonPath('rows.0.commission_issue', 'invalid_fx_rate')
-            ->assertJsonPath('rows.0.commission', '18500')->assertJsonPath('rows.0.fx_rate', '2000');
+            ->assertOk()->assertJsonPath('total_minor', 40100)
+            ->assertJsonPath('rows.0.credit_minor', 10025)->assertJsonPath('rows.0.currency', 'TJS');
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
-        self::assertSame(60134, $metrics['revenue']['value']);
-        self::assertSame('partial', $metrics['revenue']['status']);
-        self::assertSame(5, $metrics['deals']['value']);
-        self::assertSame('complete', $metrics['deals']['status']);
-        self::assertSame(60134, array_sum(array_column($metrics['revenue']['series'], 'value')));
-        // Correcting the source rate is enough; previously saved snapshots stay unchanged.
-        DB::table('properties')->where('id', $property->id)->update(['deal_fx_rate' => '9.28']);
-        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
-            ->assertJsonPath('summary.score_minor', 6727814)->assertJsonPath('invalid_fx_count', 1);
-        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$result->json('snapshot_id'))
-            ->assertOk()->assertJsonPath('summary.score_minor', 60134);
-        // Invalid-rate diagnostics obey the same visibility restrictions as the totals.
-        $other = $this->user('agent', 2);
-        $other->role->forceFill(['permissions' => ['agent_rating.view', 'agent_rating.scope.own']])->save();
-        Sanctum::actingAs($other);
-        $this->getJson('/api/agent-ratings?month=2026-11&scope=own')->assertOk()
-            ->assertJsonPath('invalid_fx_count', 0)->assertJsonPath('excluded_count', 0);
+        self::assertSame(40100, $metrics['revenue']['value']);
+        self::assertSame('complete', $metrics['revenue']['status']);
+        self::assertSame(40100, array_sum(array_column($metrics['revenue']['series'], 'value')));
+        DB::table('properties')->where('id', $property->id)->update(['deal_fx_rate' => '10']);
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->assertJsonPath('summary.score_minor', 40100);
+    }
+
+    public function test_currency_correction_preserves_amounts_and_audit_and_appends_current_financial_revision_once(): void
+    {
+        $helper = $this->user('agent', 2);
+        $property = $this->property(['company_commission_amount' => 900, 'company_commission_currency' => 'USD', 'deal_fx_rate' => 10]);
+        $this->participant($property, $this->agent, '1250.50', 'main', 'USD');
+        $this->participant($property, $helper, '0', 'assistant', 'USD');
+        $missing = $this->property();
+        $this->participant($missing, $this->agent, null, 'main', 'USD');
+        $local = $this->property();
+        $this->participant($local, $this->agent, '25', 'main', 'TJS');
+        $facts = app(ResultFactService::class);
+        $facts->record($property, 'original-closing');
+        $original = $facts->currentQuery()->sole();
+        $legacy = json_encode([
+            ['user_id' => $this->agent->id, 'amount' => '1250.50', 'currency' => 'USD'],
+            ['user_id' => $helper->id, 'amount' => '0', 'currency' => 'USD'],
+        ]);
+        DB::table('kpi_result_facts')->where('id', $original->id)->update(['participant_commissions' => $legacy]);
+        $before = DB::table('property_agent_sales')->orderBy('id')->get()->keyBy('id');
+        $migration = require database_path('migrations/2026_12_02_080000_correct_participant_commissions_to_tjs.php');
+        $migration->up();
+        self::assertSame(['TJS'], DB::table('property_agent_sales')->distinct()->pluck('agent_commission_currency')->all());
+        foreach (DB::table('property_agent_sales')->get() as $row) {
+            self::assertSame($before[$row->id]->agent_commission_amount, $row->agent_commission_amount);
+            self::assertSame($before[$row->id]->updated_at, $row->updated_at);
+        }
+        $this->assertDatabaseCount('property_commission_currency_corrections', 3);
+        $this->assertDatabaseHas('property_commission_currency_corrections', ['property_id' => $property->id, 'previous_currency' => 'USD', 'amount' => 1250.5]);
+        self::assertSame($legacy, DB::table('kpi_result_facts')->find($original->id)->participant_commissions);
+        $current = $facts->currentQuery()->sole();
+        self::assertEquals($original->id, $current->supersedes_id);
+        foreach (['closed_at', 'amount', 'currency', 'fx_rate', 'state', 'branch_group_id', 'sale_credits', 'company_commission_amount', 'company_commission_currency'] as $field) {
+            self::assertSame($original->$field, $current->$field, $field);
+        }
+        self::assertSame('TJS', json_decode($current->participant_commissions, true)[0]['currency']);
+        self::assertSame(10250.5, $facts->amount($current, 'TJS', null, 'company_and_agents'));
+        $migration->up();
+        $this->assertDatabaseCount('kpi_result_facts', 2);
+        $this->assertDatabaseCount('property_commission_currency_corrections', 3);
+        $migration->down();
+        self::assertSame('TJS', DB::table('property_agent_sales')->value('agent_commission_currency'));
+    }
+
+    public function test_currency_correction_keeps_reversed_facts_and_former_participants_without_reopening_the_sale(): void
+    {
+        $property = $this->property();
+        $this->participant($property, $this->agent, '50.25', 'main', 'USD');
+        $facts = app(ResultFactService::class);
+        $facts->record($property, 'original-closing');
+        $property->moderation_status = 'approved';
+        $facts->record($property, 'reopened');
+        $previous = $facts->currentQuery()->sole();
+        // The participant has already been removed from the current roster.
+        $legacy = json_encode([['user_id' => $this->agent->id, 'amount' => '50.25', 'currency' => 'USD']]);
+        DB::table('kpi_result_facts')->where('id', $previous->id)->update(['participant_commissions' => $legacy]);
+        DB::table('property_agent_sales')->where('property_id', $property->id)->delete();
+        $this->assertDatabaseCount('property_agent_sales', 0);
+
+        $migration = require database_path('migrations/2026_12_02_080000_correct_participant_commissions_to_tjs.php');
+        $migration->up();
+        $current = $facts->currentQuery()->sole();
+        self::assertSame('reversed', $current->state);
+        self::assertEquals($previous->id, $current->supersedes_id);
+        self::assertSame($previous->closed_at, $current->closed_at);
+        self::assertSame([['user_id' => $this->agent->id, 'amount' => '50.25', 'currency' => 'TJS']], json_decode($current->participant_commissions, true));
+        self::assertSame($legacy, DB::table('kpi_result_facts')->find($previous->id)->participant_commissions);
+        $this->assertDatabaseCount('property_commission_currency_corrections', 0);
+        $migration->up();
+        $this->assertDatabaseCount('kpi_result_facts', 3);
+    }
+
+    public function test_old_currency_rating_snapshots_require_refresh(): void
+    {
+        $property = $this->property();
+        $this->participant($property, $this->agent, '100');
+        $snapshot = $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->json('snapshot_id');
+        $hash = DB::table('agent_rating_snapshots')->where('id', $snapshot)->value('content_hash');
+        $payload = json_decode(DB::table('agent_rating_snapshot_contents')->where('hash', $hash)->value('payload'), true);
+        $payload['rules_version'] = 'aura-listing-participants-v3';
+        DB::table('agent_rating_snapshot_contents')->where('hash', $hash)->update(['payload' => json_encode($payload)]);
+        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$snapshot)->assertStatus(410);
     }
 
     public function test_participant_edits_reopening_and_deletion_update_new_snapshots_only(): void
