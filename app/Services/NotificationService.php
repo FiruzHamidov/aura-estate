@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Jobs\SendFirebasePushNotification;
-use App\Services\GroupAccess\NotificationGroupAccess;
 use App\Models\AttendanceDevice;
 use App\Models\Booking;
 use App\Models\Conversation;
@@ -17,6 +16,7 @@ use App\Models\Property;
 use App\Models\Selection;
 use App\Models\User;
 use App\Models\UserDailyReportReminderSetting;
+use App\Services\GroupAccess\NotificationGroupAccess;
 use App\Support\Notifications\NotificationCategory;
 use App\Support\Notifications\NotificationChannel;
 use App\Support\Notifications\NotificationStatus;
@@ -853,8 +853,11 @@ class NotificationService
             $latestReport = $workingReports->first();
             $previousReport = $workingReports->get(1);
             $receivers = $receivers->filter(function (User $receiver) use ($latestReport, $previousReport): bool {
-                if (! $receiver->usesAssignedGroupScope()) return true;
+                if (! $receiver->usesAssignedGroupScope()) {
+                    return true;
+                }
                 $access = app(NotificationGroupAccess::class);
+
                 return $previousReport && $access->subjectAllowed($receiver, $latestReport)
                     && $access->subjectAllowed($receiver, $previousReport)
                     && $access->snapshot($latestReport) === $access->snapshot($previousReport);
@@ -1027,10 +1030,10 @@ class NotificationService
     public function notifyOwnerCallControl(User $recipient, Property $property, string $event, string $key): void
     {
         [$title, $body] = match ($event) {
-            'transferred_in' => ['Вам передан объект', 'Позвоните владельцу и отметьте разговор в CRM. Новый срок контроля: 10 дней.'],
-            'transferred_out' => ['Объект передан другому агенту', 'Разговор с владельцем не отмечен за 10 дней и дополнительные 3 дня.'],
+            'transferred_in' => ['Вам передан объект', 'Позвоните владельцу и отметьте разговор в CRM. На первый разговор — 3 дня, затем объект будет передан следующему агенту.'],
+            'transferred_out' => ['Объект передан другому агенту', 'Срок разговора с владельцем истёк. Ответственным назначен другой агент.'],
             'no_recipient' => ['Нужна помощь РОП', 'Срок звонка истёк. Для передачи объекта нет подходящего активного агента.'],
-            default => ['Пора позвонить владельцу', 'Срок 10 дней истёк. Отметьте разговор в CRM до даты автоматической передачи.'],
+            default => ['Пора позвонить владельцу', 'Срок звонка истёк. Отметьте разговор в CRM до даты автоматической передачи.'],
         };
         $body = 'Объект #'.$property->id.'. '.$body;
         $this->notifyUsers([$recipient], 'owner_call_'.$event, $title, $body, $property, null, [

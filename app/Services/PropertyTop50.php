@@ -97,9 +97,13 @@ final class PropertyTop50
         $presenter = app(PublicPropertyPresenter::class);
         $properties = $query->with($presenter->relations())->orderBy('properties.id')->limit(50)->get();
         $branches = DB::table('branches')->whereIn('id', $properties->pluck('branch_id')->filter()->unique())->pluck('name', 'id');
-        $rows = $properties->values()->map(function (Property $p, int $i) use ($presenter, $branches, $tab): array {
+        $controls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($properties, $request->user());
+        $rows = $properties->values()->map(function (Property $p, int $i) use ($presenter, $branches, $tab, $controls): array {
             $card = $presenter->present($p);
             // A property card is a public-safe projection, never a CRM record or client contact.
+            if (isset($controls[$p->id])) {
+                $card['owner_call_control'] = $controls[$p->id];
+            }
             $card['office_name'] = $branches[$p->branch_id] ?? null;
 
             return ['position' => $i + 1, 'metric_count' => $tab === 'urgent' ? null : (int) $p->metric_count,

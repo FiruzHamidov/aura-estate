@@ -692,7 +692,9 @@ class PropertySearchFeatureTest extends TestCase
     public function test_workspace_search_respects_scope_and_owner_search_grant(): void
     {
         $this->withoutMiddleware(\App\Http\Middleware\EnsureDailyReportSubmitted::class);
-        if (!Schema::hasColumn('roles', 'permissions')) Schema::table('roles', fn (Blueprint $t) => $t->json('permissions')->nullable());
+        if (! Schema::hasColumn('roles', 'permissions')) {
+            Schema::table('roles', fn (Blueprint $t) => $t->json('permissions')->nullable());
+        }
         $own = $this->createProperty(['agent_id' => $this->agent->id, 'owner_name' => 'Secret Owner', 'title' => 'Search Apartment']);
         $this->createProperty(['agent_id' => null, 'created_by' => 999, 'owner_name' => 'Secret Owner', 'title' => 'Search Apartment']);
         $this->agentRole->forceFill(['slug' => 'custom_search', 'permissions' => ['properties.list.internal', 'properties.list.scope.own']])->save();
@@ -726,6 +728,23 @@ class PropertySearchFeatureTest extends TestCase
             $this->getJson('/api/agent-search?q='.urlencode($term))->assertOk()
                 ->assertJsonCount(1, 'properties')->assertJsonPath('properties.0.label', $title);
         }
+    }
+
+    public function test_employee_catalog_colors_foreign_objects_without_exposing_contacts(): void
+    {
+        (require database_path('migrations/2026_12_02_140000_create_property_owner_calls.php'))->up();
+        $p = $this->createProperty(['agent_id' => 999, 'created_by' => 999, 'owner_phone' => '992900003334']);
+        app(\App\Services\Crm\OwnerCallService::class)->sync($p);
+        $this->travel(5)->days();
+        $this->getJson('/api/properties?public_catalog=1')->assertOk()->assertJsonMissingPath('data.0.owner_call_control');
+        \Laravel\Sanctum\Sanctum::actingAs($this->agent);
+        $this->getJson('/api/properties?public_catalog=1')->assertOk()
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertJsonPath('data.0.owner_call_control.status', 'warning')
+            ->assertJsonPath('data.0.owner_call_control.can_record', false)
+            ->assertJsonMissingPath('data.0.owner_phone');
+        $this->withHeader('X-Aura-Client-Presentation', '1')->getJson('/api/properties?public_catalog=1')
+            ->assertOk()->assertJsonMissingPath('data.0.owner_call_control');
     }
 
     private function createProperty(array $attributes = []): Property

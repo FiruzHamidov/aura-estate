@@ -9,7 +9,6 @@ use App\Services\Crm\OwnerCallService;
 use App\Services\Crm\OwnerCallTransferService;
 use App\Services\NotificationService;
 use Illuminate\Console\Command;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -17,7 +16,7 @@ final class ProcessOwnerCallsCommand extends Command
 {
     protected $signature = 'properties:process-owner-calls';
 
-    protected $description = 'Initialize owner call control, warn after 10 days and transfer after 3 additional days';
+    protected $description = 'Initialize owner call control, warn at 10 days, transfer at 13 days and retry received objects after 3 days';
 
     public function handle(OwnerCallService $calls, OwnerCallTransferService $transfers): int
     {
@@ -35,14 +34,14 @@ final class ProcessOwnerCallsCommand extends Command
         });
         $count = 0;
         DB::table('property_call_controls')->where('active', true)->where('due_at', '<=', now())
-            ->orderBy('property_id')->chunkById(100, function ($states) use ($transfers, &$count) {
+            ->orderBy('property_id')->chunkById(100, function ($states) use ($calls, $transfers, &$count) {
                 foreach ($states as $state) {
                     $property = Property::find($state->property_id);
                     if (! $property) {
                         continue;
                     }
                     $this->notice($property, $state->responsible_agent_id, 'overdue', $state->due_at);
-                    if (now()->lt(Carbon::parse($state->due_at)->addDays(OwnerCallService::GRACE_DAYS))) {
+                    if (now()->lt($calls->transferAt($state))) {
                         continue;
                     }
                     if ($transfers->transfer($property->id)) {

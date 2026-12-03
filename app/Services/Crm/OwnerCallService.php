@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\Schema;
 
 final class OwnerCallService
 {
+    public const WARNING_DAYS = 5;
+
     public const INTERVAL_DAYS = 10;
 
     public const GRACE_DAYS = 3;
@@ -68,13 +70,13 @@ final class OwnerCallService
 
     public function present(Property $property, ?User $viewer): ?array
     {
-        if (! $viewer || ! app(OwnerCallAccess::class)->allows($viewer, $property)
+        if (! $viewer || ! app(OwnerCallAccess::class)->enabled($viewer)
             || ! Schema::hasTable('property_call_controls')) {
             return null;
         }
         $state = DB::table('property_call_controls')->where('property_id', $property->id)->first();
 
-        return $this->presentState($property, $state);
+        return $this->presentState($property, $state, app(OwnerCallAccess::class)->allows($viewer, $property));
     }
 
     public function forProperties($properties, ?User $viewer): array
@@ -85,18 +87,16 @@ final class OwnerCallService
         }
         $allowed = app(OwnerCallAccess::class)->scope(Property::query(), $viewer)
             ->whereKey($properties->modelKeys())->pluck('properties.id')->flip();
-        $states = DB::table('property_call_controls')->whereIn('property_id', $allowed->keys())->get()->keyBy('property_id');
+        $states = DB::table('property_call_controls')->whereIn('property_id', $properties->modelKeys())->get()->keyBy('property_id');
         $result = [];
         foreach ($properties as $property) {
-            if ($allowed->has($property->id)) {
-                $result[$property->id] = $this->presentState($property, $states->get($property->id));
-            }
+            $result[$property->id] = $this->presentState($property, $states->get($property->id), $allowed->has($property->id));
         }
 
         return $result;
     }
 
-    private function presentState(Property $property, ?object $state): ?array
+    private function presentState(Property $property, ?object $state, bool $canRecord): ?array
     {
         if (! $state || ! $state->active || ! $this->eligible($property)
             || (int) $state->responsible_agent_id !== (int) ($property->agent_id ?: $property->created_by)) {
@@ -105,13 +105,19 @@ final class OwnerCallService
         $due = Carbon::parse($state->due_at);
 
         return [
-            'status' => $due->lte(now()) ? 'overdue' : ($state->new_assignment ? 'new_assignment' : 'current'),
+            'status' => $due->lte(now()) ? 'overdue' : ($state->new_assignment ? 'new_assignment' : ($due->copy()->subDays(self::INTERVAL_DAYS - self::WARNING_DAYS)->lte(now()) ? 'warning' : 'current')),
             'due_at' => $due->toIso8601String(),
-            'transfer_at' => $due->copy()->addDays(self::GRACE_DAYS)->toIso8601String(),
+            'transfer_at' => $this->transferAt($state)->toIso8601String(),
+            'can_record' => $canRecord,
             'last_connected_at' => $state->last_connected_at ? Carbon::parse($state->last_connected_at)->toIso8601String() : null,
             'responsible_agent_id' => (int) $state->responsible_agent_id,
             'crm_url' => '/profile/crm/owner-calls?property_id='.$property->id,
         ];
+    }
+
+    public function transferAt(object $state): Carbon
+    {
+        return Carbon::parse($state->due_at)->addDays($state->new_assignment ? 0 : self::GRACE_DAYS);
     }
 
     public function record(User $actor, Property $property, array $data): PropertyOwnerCall
