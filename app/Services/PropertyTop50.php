@@ -5,17 +5,16 @@ namespace App\Services;
 use App\Models\Property;
 use App\Support\BranchVisibility;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
-/** Read-only rankings of available properties within the caller's existing catalog scope. */
+/** Read-only rankings of the shared public catalog, with public-safe property cards. */
 final class PropertyTop50
 {
-    public function build(Request $request, Builder $query): array
+    public function build(Request $request): array
     {
         $today = CarbonImmutable::now('Asia/Dushanbe');
         $pastDateRules = $request->input('tab', 'shown') === 'shown' ? [] : ['before_or_equal:'.$today->toDateString()];
@@ -53,7 +52,8 @@ final class PropertyTop50
         $dbFrom = $from?->timezone(config('app.timezone'))->toDateTimeString();
         $dbTo = $to->timezone(config('app.timezone'))->toDateTimeString();
         $now = $today->timezone(config('app.timezone'))->toDateTimeString();
-        $query->publicSearchable()->select('properties.*');
+        // CRM ownership/group scopes must not hide other authors' public listings.
+        $query = Property::query()->publicSearchable()->select('properties.*');
         BranchVisibility::records($query);
         $query->where(fn ($q) => $q->whereNull('properties.moderation_status')->orWhereNotIn('properties.moderation_status', [...Property::CLOSED_MODERATION_STATUSES, 'pending', 'deposit']))
             ->where('properties.deal_status', 'available')

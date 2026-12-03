@@ -272,13 +272,38 @@ class PropertyTop50Test extends TestCase
         $this->getJson('/api/properties/top-50?tab=urgent&period=all')->assertOk()->assertJsonCount(2, 'data')->assertJsonPath('data.0.property.id', $new)->assertJsonPath('data.1.property.id', $old);
     }
 
-    public function test_top50_keeps_own_and_assigned_group_scopes_and_rejects_missing_permissions(): void
+    public function test_top50_includes_other_authors_and_branches_in_every_tab_for_scoped_agents(): void
+    {
+        $own = $this->listing();
+        $colleague = $this->actor('own');
+        $other = $this->listing(['agent_id' => $colleague->id, 'created_by' => $colleague->id,
+            'branch_id' => 2, 'branch_group_id' => null, 'views_count' => 20]);
+        foreach ([$own, $other] as $id) {
+            $this->showing($id);
+            $this->promotion($id);
+        }
+        foreach (['own', 'group', 'public'] as $scope) {
+            $this->actor->role->forceFill(['permissions' => [
+                'properties.list.internal', 'properties.site.own', 'properties.list.scope.'.$scope,
+            ]])->save();
+            $this->actor->unsetRelation('role');
+            foreach (['shown', 'viewed', 'urgent'] as $tab) {
+                $response = $this->getJson('/api/properties/top-50?period=all&tab='.$tab)
+                    ->assertOk()->assertJsonCount(2, 'data');
+                $this->assertEqualsCanonicalizing([$own, $other], array_column(array_column($response->json('data'), 'property'), 'id'));
+                foreach ($response->json('data') as $row) {
+                    $this->assertArrayNotHasKey('owner_phone', $row['property']);
+                    $this->assertArrayNotHasKey('owner_client_id', $row['property']);
+                }
+                $this->assertStringNotContainsString('private-owner', $response->getContent());
+            }
+        }
+    }
+
+    public function test_top50_rejects_missing_permissions_and_closed_only_access(): void
     {
         $other = $this->actor('own');
-        $own = $this->listing(['agent_id' => $other->id, 'created_by' => $other->id]);
-        $this->listing();
         Sanctum::actingAs($other);
-        $this->getJson('/api/properties/top-50?tab=viewed&period=all&scope=all')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.property.id', $own);
         $other->role->forceFill(['permissions' => []])->save();
         $other->unsetRelation('role');
         $this->getJson('/api/properties/top-50')->assertForbidden();
@@ -302,19 +327,19 @@ class PropertyTop50Test extends TestCase
         $this->getJson('/api/properties/top-50?period=custom&date_from=2025-11-25&date_to=2026-11-26')->assertUnprocessable();
     }
 
-    public function test_top50_assigned_groups_and_blocking_moderation_are_enforced_before_limiting(): void
+    public function test_top50_public_catalog_is_shared_outside_assigned_groups_but_excludes_blocked_objects(): void
     {
         $manager = $this->actor('all', ['data.scope.assigned_groups']);
         $manager->supervisedGroups()->attach(1);
         DB::table('branch_groups')->insert(['id' => 2, 'branch_id' => 2, 'name' => 'Other']);
         $valid = $this->listing();
         $blocked = $this->listing();
-        $this->listing(['branch_id' => 2, 'branch_group_id' => 2, 'views_count' => 1000]);
+        $outside = $this->listing(['branch_id' => 2, 'branch_group_id' => 2, 'views_count' => 1000]);
         DB::table('property_moderation_cases')->insert(['property_id' => $blocked, 'type' => 'content', 'status' => 'open', 'blocking' => true, 'submitted_at' => now()]);
         Sanctum::actingAs($manager);
-        $this->getJson('/api/properties/top-50?tab=viewed&period=all')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.property.id', $valid);
+        $this->getJson('/api/properties/top-50?tab=viewed&period=all')->assertOk()->assertJsonCount(2, 'data')->assertJsonPath('data.0.property.id', $outside)->assertJsonPath('data.1.property.id', $valid);
         $manager->supervisedGroups()->detach();
-        $this->getJson('/api/properties/top-50?tab=viewed&period=all')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/properties/top-50?tab=viewed&period=all')->assertOk()->assertJsonCount(2, 'data');
     }
 
     public function test_top50_day_boundaries_use_dushanbe_not_utc(): void

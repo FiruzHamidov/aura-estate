@@ -1174,7 +1174,7 @@ class PropertyController extends Controller
             && ($actor->hasPermission('properties.site.all') || $actor->hasPermission('properties.site.own'))
             && ! $actor->hasPermission('properties.list.closed_only'), 403);
 
-        return response()->json($feed->build($request, $this->baseQuery($request, [])))
+        return response()->json($feed->build($request))
             ->header('Cache-Control', 'private, no-store');
     }
 
