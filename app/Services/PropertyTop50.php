@@ -5,17 +5,16 @@ namespace App\Services;
 use App\Models\Property;
 use App\Support\BranchVisibility;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
-/** Read-only rankings of available properties within the caller's existing catalog scope. */
+/** Read-only rankings of the shared public catalog, with public-safe property cards. */
 final class PropertyTop50
 {
-    public function build(Request $request, Builder $query): array
+    public function build(Request $request): array
     {
         $today = CarbonImmutable::now('Asia/Dushanbe');
         $pastDateRules = $request->input('tab', 'shown') === 'shown' ? [] : ['before_or_equal:'.$today->toDateString()];
@@ -53,7 +52,8 @@ final class PropertyTop50
         $dbFrom = $from?->timezone(config('app.timezone'))->toDateTimeString();
         $dbTo = $to->timezone(config('app.timezone'))->toDateTimeString();
         $now = $today->timezone(config('app.timezone'))->toDateTimeString();
-        $query->publicSearchable()->select('properties.*');
+        // CRM ownership/group scopes must not hide other authors' public listings.
+        $query = Property::query()->publicSearchable()->select('properties.*');
         BranchVisibility::records($query);
         $query->where(fn ($q) => $q->whereNull('properties.moderation_status')->orWhereNotIn('properties.moderation_status', [...Property::CLOSED_MODERATION_STATUSES, 'pending', 'deposit']))
             ->where('properties.deal_status', 'available')
@@ -97,9 +97,13 @@ final class PropertyTop50
         $presenter = app(PublicPropertyPresenter::class);
         $properties = $query->with($presenter->relations())->orderBy('properties.id')->limit(50)->get();
         $branches = DB::table('branches')->whereIn('id', $properties->pluck('branch_id')->filter()->unique())->pluck('name', 'id');
-        $rows = $properties->values()->map(function (Property $p, int $i) use ($presenter, $branches, $tab): array {
+        $controls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($properties, $request->user());
+        $rows = $properties->values()->map(function (Property $p, int $i) use ($presenter, $branches, $tab, $controls): array {
             $card = $presenter->present($p);
             // A property card is a public-safe projection, never a CRM record or client contact.
+            if (isset($controls[$p->id])) {
+                $card['owner_call_control'] = $controls[$p->id];
+            }
             $card['office_name'] = $branches[$p->branch_id] ?? null;
 
             return ['position' => $i + 1, 'metric_count' => $tab === 'urgent' ? null : (int) $p->metric_count,

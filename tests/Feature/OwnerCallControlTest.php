@@ -65,6 +65,7 @@ class OwnerCallControlTest extends TestCase
         });
         DB::table('branch_groups')->insert([['id' => 1, 'branch_id' => 1], ['id' => 2, 'branch_id' => 2]]);
         (require database_path('migrations/2026_12_02_140000_create_property_owner_calls.php'))->up();
+        (require database_path('migrations/2026_12_03_140000_shorten_received_owner_call_deadlines.php'))->up();
         $this->travelTo(now()->startOfDay());
     }
 
@@ -107,7 +108,7 @@ class OwnerCallControlTest extends TestCase
         $p->refresh();
         $this->assertSame($b->id, $p->agent_id);
         $this->assertSame('new_assignment', app(OwnerCallService::class)->present($p, $b)['status']);
-        $this->assertNull(app(OwnerCallService::class)->present($p, $a));
+        $this->assertFalse(app(OwnerCallService::class)->present($p, $a)['can_record']);
         $this->assertFalse(app(OwnerCallTransferService::class)->transfer($p->id));
         $this->assertDatabaseCount('property_call_transfers', 1);
         $this->assertDatabaseCount('property_call_notices', 2);
@@ -131,7 +132,7 @@ class OwnerCallControlTest extends TestCase
         $this->assertFalse(app(OwnerCallTransferService::class)->transfer($p->id));
     }
 
-    public function test_prefers_clean_agent_and_fallback_uses_fewest_violations(): void
+    public function test_no_overdue_candidate_is_accepted_even_with_fewer_violations(): void
     {
         $a = $this->agent();
         $b = $this->agent();
@@ -145,19 +146,24 @@ class OwnerCallControlTest extends TestCase
         }
         DB::table('property_call_violations')->insert(['property_id' => $pb->id, 'agent_id' => $b->id,
             'branch_id' => 1, 'branch_group_id' => 1, 'due_at' => now()->subDays(20)]);
-        $this->assertTrue(app(OwnerCallTransferService::class)->transfer($p->id));
-        $this->assertSame($c->id, $p->fresh()->agent_id);
-    }
-
-    public function test_no_eligible_recipient_keeps_object_red_and_never_crosses_groups(): void
-    {
-        $a = $this->agent();
-        $this->agent('agent', 2);
-        $p = $this->property($a);
-        $this->travel(13)->days();
         $this->assertFalse(app(OwnerCallTransferService::class)->transfer($p->id));
         $this->assertSame($a->id, $p->fresh()->agent_id);
-        $this->assertSame('overdue', app(OwnerCallService::class)->present($p, $a)['status']);
+    }
+
+    public function test_cross_branch_recipient_is_used_when_local_recipients_are_unavailable(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent('agent', 2);
+        $p = $this->property($a);
+        $this->travel(13)->days();
+        $this->assertTrue(app(OwnerCallTransferService::class)->transfer($p->id));
+        $this->assertSame($b->id, $p->fresh()->agent_id);
+        $this->assertSame(2, $p->fresh()->branch_id);
+        $this->assertSame(2, $p->fresh()->branch_group_id);
+        $director = $this->agent('branch_director', 2);
+        $this->actingAs($director)->getJson('/api/crm/owner-calls/statistics')->assertOk()
+            ->assertJsonPath('data.0.agent_id', $b->id)->assertJsonPath('data.0.received', 1)->assertJsonPath('data.0.lost', 0);
+        $this->assertTrue(app(OwnerCallAccess::class)->allows($director, $p->fresh()));
     }
 
     public function test_visibility_is_limited_to_responsible_and_scoped_management(): void
@@ -213,7 +219,7 @@ class OwnerCallControlTest extends TestCase
         $this->assertSame(0, DB::table('property_call_notices')->whereNull('delivered_at')->count());
     }
 
-    public function test_new_assignment_stays_yellow_after_unanswered_attempt_and_clears_after_conversation(): void
+    public function test_new_assignment_stays_red_after_unanswered_attempt_and_clears_after_conversation(): void
     {
         $a = $this->agent();
         $b = $this->agent();
@@ -281,7 +287,7 @@ class OwnerCallControlTest extends TestCase
             ->assertJsonCount(1, 'data')->assertJsonPath('data.0.lost', 1)->assertJsonPath('data.0.violations', 1);
     }
 
-    public function test_clean_candidate_wins_over_agent_with_red_object_and_transfer_history(): void
+    public function test_historical_losses_do_not_ban_an_agent_without_current_overdue_work(): void
     {
         $a = $this->agent();
         $b = $this->agent();
@@ -293,7 +299,7 @@ class OwnerCallControlTest extends TestCase
             'to_agent_id' => $b->id, 'branch_id' => 1, 'branch_group_id' => 1, 'created_at' => now()]);
         $this->travel(13)->days();
         $this->assertTrue(app(OwnerCallTransferService::class)->transfer($p->id));
-        $this->assertSame($clean->id, $p->fresh()->agent_id);
+        $this->assertSame($c->id, $p->fresh()->agent_id);
     }
 
     public function test_failed_notification_is_retried_without_repeating_transfer(): void
@@ -314,5 +320,86 @@ class OwnerCallControlTest extends TestCase
         $this->artisan('properties:process-owner-calls')->assertSuccessful();
         $this->assertDatabaseCount('property_call_transfers', 1);
         $this->assertSame(0, DB::table('property_call_notices')->whereNull('delivered_at')->count());
+    }
+
+    public function test_exact_color_boundaries_and_employee_only_metadata(): void
+    {
+        $a = $this->agent();
+        $other = $this->agent();
+        $client = $this->agent('client');
+        $p = $this->property($a);
+        $calls = app(OwnerCallService::class);
+        $start = now();
+        $this->travelTo($start->copy()->addDays(5)->subSecond());
+        $this->assertSame('current', $calls->present($p, $a)['status']);
+        $this->travel(1)->seconds();
+        $this->assertSame('warning', $calls->present($p, $a)['status']);
+        $this->assertSame('warning', $calls->forProperties(Property::all(), $other)[$p->id]['status']);
+        $this->assertFalse($calls->present($p, $other)['can_record']);
+        $this->assertNull($calls->present($p, $client));
+        $this->assertSame([], $calls->forProperties(Property::all(), null));
+        $this->actingAs($a)->getJson('/api/crm/owner-calls?status=warning')->assertOk()->assertJsonCount(1, 'data');
+        $this->actingAs($a)->getJson('/api/crm/owner-calls?status=current')->assertOk()->assertJsonCount(0, 'data');
+        $this->travelTo($start->copy()->addDays(10));
+        $this->assertSame('overdue', $calls->present($p, $a)['status']);
+    }
+
+    public function test_received_object_moves_after_exactly_three_days_and_never_bounces_back(): void
+    {
+        $a = $this->agent();
+        $b = $this->agent();
+        $c = $this->agent();
+        $p = $this->property($a);
+        $this->travel(13)->days();
+        $transfer = app(OwnerCallTransferService::class);
+        $this->assertTrue($transfer->transfer($p->id));
+        $p->refresh();
+        $control = app(OwnerCallService::class)->present($p, $b);
+        $this->assertSame($control['due_at'], $control['transfer_at']);
+        $this->actingAs($b)->getJson('/api/crm/owner-calls?status=overdue')->assertOk()->assertJsonCount(1, 'data');
+        $this->travelTo(now()->addDays(3)->subSecond());
+        $this->assertFalse($transfer->transfer($p->id));
+        $this->travel(1)->seconds();
+        $this->assertTrue($transfer->transfer($p->id));
+        $this->assertSame($c->id, $p->fresh()->agent_id);
+        $this->travel(3)->days();
+        $this->assertFalse($transfer->transfer($p->id));
+        $this->assertSame($c->id, $p->fresh()->agent_id);
+    }
+
+    public function test_group_then_branch_then_other_branch_priority(): void
+    {
+        $a = $this->agent();
+        $external = $this->agent('agent', 2);
+        DB::table('branch_groups')->insert(['id' => 3, 'branch_id' => 1]);
+        $branch = $this->agent();
+        $branch->update(['branch_group_id' => 3]);
+        $group = $this->agent();
+        $p = $this->property($a);
+        $this->travel(13)->days();
+        $transfer = app(OwnerCallTransferService::class);
+        $this->assertTrue($transfer->transfer($p->id));
+        $this->assertSame($group->id, $p->fresh()->agent_id);
+        $this->travel(3)->days();
+        $this->assertTrue($transfer->transfer($p->id));
+        $this->assertSame($branch->id, $p->fresh()->agent_id);
+        $this->travel(3)->days();
+        $this->assertTrue($transfer->transfer($p->id));
+        $this->assertSame($external->id, $p->fresh()->agent_id);
+    }
+
+    public function test_migration_preserves_received_age_and_ordinary_deadlines(): void
+    {
+        $a = $this->agent();
+        $received = $this->property($a);
+        $ordinary = $this->property($a);
+        (require database_path('migrations/2026_12_03_140000_shorten_received_owner_call_deadlines.php'))->down();
+        $started = now()->subDays(2);
+        DB::table('property_call_controls')->where('property_id', $received->id)->update([
+            'new_assignment' => true, 'started_at' => $started, 'due_at' => $started->copy()->addDays(10),
+        ]);
+        (require database_path('migrations/2026_12_03_140000_shorten_received_owner_call_deadlines.php'))->up();
+        $this->assertEquals($started->copy()->addDays(3)->toDateTimeString(), DB::table('property_call_controls')->where('property_id', $received->id)->value('due_at'));
+        $this->assertEquals(now()->addDays(10)->toDateTimeString(), DB::table('property_call_controls')->where('property_id', $ordinary->id)->value('due_at'));
     }
 }
