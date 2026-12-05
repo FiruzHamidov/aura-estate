@@ -10,6 +10,11 @@ final class NotificationDeliveryAccess
 {
     public static function allowsType(?string $type, User $recipient): bool
     {
+        if (! \App\Services\Crm\CrmAccess::allows($recipient)
+            && in_array($type, NotificationType::crmTypes(), true)) {
+            return false;
+        }
+
         return $type !== NotificationType::DEAL_ACTIVITY_OVERDUE
             || ! in_array($recipient->role?->slug, ['admin', 'superadmin'], true);
     }

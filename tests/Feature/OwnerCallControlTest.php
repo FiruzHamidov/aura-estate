@@ -20,6 +20,8 @@ class OwnerCallControlTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Exercise the underlying workflow for when employee CRM access is restored.
+        config(['crm.administrators_only' => false]);
         Property::unsetEventDispatcher();
         Schema::dropAllTables();
         Schema::create('roles', function (Blueprint $t) {

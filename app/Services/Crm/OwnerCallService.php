@@ -57,6 +57,10 @@ final class OwnerCallService
 
     public function recordViolation(Property $property): void
     {
+        if (CrmAccess::administratorsOnly()) {
+            return;
+        }
+
         $state = DB::table('property_call_controls')->where('property_id', $property->id)->first();
         if (! $state || ! $state->active || now()->lt($state->due_at)) {
             return;

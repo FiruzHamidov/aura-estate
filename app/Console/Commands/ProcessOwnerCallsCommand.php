@@ -20,6 +20,12 @@ final class ProcessOwnerCallsCommand extends Command
 
     public function handle(OwnerCallService $calls, OwnerCallTransferService $transfers): int
     {
+        if (\App\Services\Crm\CrmAccess::administratorsOnly()) {
+            $this->info('Owner call automation paused while CRM is administrators-only.');
+
+            return self::SUCCESS;
+        }
+
         // Initialize the complete inventory before evaluating candidate eligibility.
         Property::query()->orderBy('id')->chunkById(200, function ($properties) use ($calls) {
             foreach ($properties as $property) {

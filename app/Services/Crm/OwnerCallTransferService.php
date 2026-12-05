@@ -13,6 +13,10 @@ final class OwnerCallTransferService
 
     public function transfer(int $propertyId): bool
     {
+        if (CrmAccess::administratorsOnly()) {
+            return false;
+        }
+
         return DB::transaction(function () use ($propertyId) {
             $snapshot = Property::find($propertyId);
             if (! $snapshot) {

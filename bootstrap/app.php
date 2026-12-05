@@ -42,6 +42,7 @@ return Application::configure(basePath: dirname(__DIR__))
             EnsureTraceId::class,
             LogApiRequest::class,
             DetectClientLocale::class,
+            \App\Http\Middleware\EnsureCrmAccess::class,
             \App\Http\Middleware\EnforceRopGroupScope::class,
             SubstituteBindings::class,
             \App\Http\Middleware\EnforceRopBoundResourceScope::class,
