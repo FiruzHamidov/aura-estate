@@ -25,6 +25,8 @@ class ClientWorkflowFeatureTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Baseline CRM permission tests; contact-only mode has explicit coverage below.
+        config(['crm.administrators_only' => false]);
 
         Schema::dropAllTables();
 

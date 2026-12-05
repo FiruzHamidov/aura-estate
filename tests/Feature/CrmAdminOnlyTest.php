@@ -33,6 +33,7 @@ class CrmAdminOnlyTest extends TestCase
                 foreach (['GET', 'POST', 'PATCH', 'DELETE'] as $method) {
                     $request = Request::create('/api/'.$path, $method);
                     $request->setUserResolver(fn () => $this->user($role));
+                    if (($method === 'POST' && $path === 'clients') || ($method === 'GET' && $path === 'clients/123')) continue;
                     $response = (new EnsureCrmAccess)->handle($request, fn () => response('allowed'));
                     $this->assertSame(403, $response->getStatusCode(), "$role $method $path");
                 }
@@ -60,7 +61,7 @@ class CrmAdminOnlyTest extends TestCase
     public function test_real_api_rejects_before_resolving_records(): void
     {
         $this->actingAs($this->user('agent'), 'sanctum');
-        $this->getJson('/api/clients/999999')->assertForbidden()->assertJsonPath('code', 'CRM_ADMIN_ONLY');
+        $this->getJson('/api/clients/999999?include=activities')->assertForbidden()->assertJsonPath('code', 'CRM_ADMIN_ONLY');
         $this->patchJson('/api/deals/999999/move')->assertForbidden()->assertJsonPath('code', 'CRM_ADMIN_ONLY');
         $this->getJson('/api/crm/tasks')->assertForbidden();
     }
@@ -84,6 +85,39 @@ class CrmAdminOnlyTest extends TestCase
         $scope = app(NotificationGroupAccess::class);
         $this->assertSame([NotificationType::CHAT_NEW_MESSAGE], $scope->scope(Notification::query(), $this->user('agent'))->pluck('type')->all());
         $this->assertSame(2, $scope->scope(Notification::query(), $this->user('admin'))->count());
+    }
+
+    public function test_contact_exceptions_do_not_open_crm_or_accept_other_methods(): void
+    {
+        $allowed = [
+            ['GET', '/api/clients?search=Seller', []],
+            ['GET', '/api/clients/42', []],
+            ['GET', '/api/clients/settings', []],
+            ['POST', '/api/clients', ['full_name' => 'Contact']],
+            ['POST', '/api/clients/duplicate-check', ['phone' => '+992901234567']],
+            ['POST', '/api/clients/attach-existing', ['context_type' => 'property', 'context_id' => 42]],
+            ['PUT', '/api/clients/42', ['source_id' => 1]],
+        ];
+        $denied = [
+            ['GET', '/api/clients?search=%25%25', []],
+            ['GET', '/api/clients?search=__', []],
+            ['GET', '/api/clients?search[]=abc', []],
+            ['GET', '/api/clients?search=a', []],
+            ['GET', '/api/clients/42?include=needs,activities', []],
+            ['GET', '/api/clients/42/activities', []],
+            ['POST', '/api/clients', ['context_type' => 'deal']],
+            ['POST', '/api/clients/attach-existing', ['context_type' => 'lead']],
+            ['PATCH', '/api/clients/settings', ['agent_can_view_sellers' => true]],
+            ['PUT', '/api/clients/42', ['source_id' => 1, 'responsible_agent_id' => 2]],
+            ['DELETE', '/api/clients/42', []],
+        ];
+        foreach ([[200, $allowed], [403, $denied]] as [$status, $cases]) {
+            foreach ($cases as [$method, $uri, $payload]) {
+                $request = Request::create($uri, $method, $payload);
+                $request->setUserResolver(fn () => $this->user('agent'));
+                $this->assertSame($status, (new EnsureCrmAccess)->handle($request, fn () => response('allowed'))->getStatusCode(), $method.' '.$uri);
+            }
+        }
     }
 
     public function test_owner_call_automation_does_not_transfer_or_record_violations(): void

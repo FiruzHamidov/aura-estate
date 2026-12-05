@@ -28,6 +28,8 @@ class ClientAccessTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Baseline CRM permission tests; contact-only mode has explicit coverage below.
+        config(['crm.administrators_only' => false]);
 
         Schema::dropAllTables();
 
@@ -2007,6 +2009,61 @@ class ClientAccessTest extends TestCase
         $this->assertEquals($before, DB::table('client_collaborators')->get()->toArray());
         $this->postJson($url, ['user_id' => $colleague->id])->assertOk();
         $this->assertDatabaseHas('client_collaborators', ['client_id' => $client->id, 'user_id' => $colleague->id]);
+    }
+
+    public function test_contact_operations_work_while_crm_is_admin_only(): void
+    {
+        config(['crm.administrators_only' => true]);
+        app(ClientAccess::class)->setAgentCanViewSellers(true);
+        $branch = Branch::create(['name' => 'Contact branch']);
+        $group = $this->createBranchGroup($branch, 'Contact group');
+        foreach (['agent', 'mop', 'intern'] as $index => $slug) {
+            $role = Role::create(['name' => $slug, 'slug' => $slug]);
+            $actor = $this->createUser($role, $branch, 'Contact '.$slug, $group);
+            Sanctum::actingAs($actor);
+            $this->getJson('/api/clients/settings')->assertOk();
+            foreach (['seller', 'buyer', 'both'] as $kindIndex => $kind) {
+                $phone = '+99290011'.$index.$kindIndex.'00';
+                $payload = ['full_name' => 'Contact '.$slug.' '.$kind, 'phone' => $phone, 'contact_kind' => $kind];
+                $this->postJson('/api/clients/duplicate-check', ['phone' => $phone])->assertOk()->assertJsonPath('has_duplicates', false);
+                $response = $this->postJson('/api/clients', $payload)->assertCreated()->assertJsonPath('created_by', $actor->id);
+                $id = $response->json('id');
+                $this->getJson('/api/clients?search='.urlencode($payload['full_name']))->assertOk()->assertJsonFragment(['id' => $id]);
+                $this->getJson('/api/clients/'.$id)->assertOk();
+                $this->postJson('/api/clients', $payload)->assertStatus(409);
+                $this->getJson('/api/clients/'.$id.'?include=activities')->assertForbidden();
+                $this->putJson('/api/clients/'.$id, ['full_name' => 'CRM edit'])->assertForbidden();
+                $this->deleteJson('/api/clients/'.$id)->assertForbidden();
+            }
+            $this->getJson('/api/clients')->assertForbidden();
+            $this->getJson('/api/crm/tasks')->assertForbidden();
+            $this->getJson('/api/deals')->assertForbidden();
+            $this->patchJson('/api/clients/settings', ['agent_can_view_sellers' => true])->assertForbidden();
+            $this->postJson('/api/clients/attach-existing', ['context_type' => 'deal', 'client_id' => $id])->assertForbidden();
+        }
+    }
+
+    public function test_property_duplicate_attachment_works_in_admin_only_mode(): void
+    {
+        config(['crm.administrators_only' => true]);
+        $this->test_store_with_property_context_attaches_existing_client_and_merges_contact_kind_for_owner();
+    }
+
+    public function test_contact_lookup_keeps_branch_and_group_scope_in_admin_only_mode(): void
+    {
+        config(['crm.administrators_only' => true]);
+        $branch = Branch::create(['name' => 'Branch A']);
+        $other = Branch::create(['name' => 'Branch B']);
+        $group = $this->createBranchGroup($branch, 'Group A');
+        $foreignGroup = $this->createBranchGroup($other, 'Group B');
+        $role = Role::create(['name' => 'MOP', 'slug' => 'mop']);
+        $actor = $this->createUser($role, $branch, 'Actor', $group);
+        $foreign = $this->createUser($role, $other, 'Foreign', $foreignGroup);
+        $contact = $this->createClient($other, $foreign, $foreign, 'Hidden contact', 1, Client::CONTACT_KIND_BUYER, $foreignGroup);
+        Sanctum::actingAs($actor);
+        $this->getJson('/api/clients?search=Hidden&branch_id='.$other->id)->assertOk()->assertJsonMissing(['id' => $contact->id]);
+        $this->getJson('/api/clients/'.$contact->id)->assertForbidden();
+        $this->postJson('/api/clients/attach-existing', ['client_id' => $contact->id])->assertForbidden();
     }
 
     private function createUser(Role $role, Branch $branch, string $name, ?BranchGroup $branchGroup = null): User
