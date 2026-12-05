@@ -776,6 +776,8 @@ class ClientIntegrationTest extends TestCase
 
     public function test_owner_additional_phone_is_current_in_authorized_property_details_and_hidden_publicly(): void
     {
+        // This test exercises CRM editing/deletion when the module is enabled.
+        config(['crm.administrators_only' => false]);
         (require database_path('migrations/2026_11_26_120000_add_additional_contact_phones.php'))->up();
         Schema::create('building_types', function (Blueprint $table) { $table->id(); $table->string('name')->nullable(); });
         foreach (['2026_04_28_120000_create_client_sources_table.php', '2026_04_28_120100_add_source_to_clients_table.php'] as $migration) {
@@ -823,6 +825,8 @@ class ClientIntegrationTest extends TestCase
 
     public function test_deleting_a_deposit_buyer_is_blocked_until_the_last_deposit_is_resolved(): void
     {
+        // This test exercises CRM editing/deletion when the module is enabled.
+        config(['crm.administrators_only' => false]);
         [$agent, $client, $property] = $this->seedClientContext();
         Sanctum::actingAs($agent);
         Schema::table('properties', fn (Blueprint $table) => $table->string('deal_status')->nullable());

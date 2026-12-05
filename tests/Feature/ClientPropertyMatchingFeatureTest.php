@@ -26,6 +26,9 @@ class ClientPropertyMatchingFeatureTest extends TestCase
     {
         parent::setUp();
 
+        // Matching permissions apply when the full CRM module is enabled.
+        config(['crm.administrators_only' => false]);
+
         Schema::dropAllTables();
 
         Schema::create('roles', function (Blueprint $table) {
