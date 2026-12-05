@@ -10,7 +10,7 @@ final class NotificationDeliveryAccess
 {
     public static function allowsType(?string $type, User $recipient): bool
     {
-        if (! \App\Services\Crm\CrmAccess::allows($recipient)
+        if (! \App\Services\Crm\CrmAccess::allowsNotifications($recipient)
             && in_array($type, NotificationType::crmTypes(), true)) {
             return false;
         }

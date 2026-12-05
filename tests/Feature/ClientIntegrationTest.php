@@ -341,6 +341,22 @@ class ClientIntegrationTest extends TestCase
         $this->assertSame(Client::CONTACT_KIND_BUYER, $client->contact_kind);
     }
 
+    public function test_agent_can_create_a_buyer_then_save_a_showing_with_crm_notifications_muted(): void
+    {
+        $this->assertFalse(config('crm.administrators_only'));
+        $this->assertTrue(config('crm.notifications_administrators_only'));
+        $this->travelTo(Carbon::parse('2026-03-01T00:00:00Z'));
+        [$agent, , $property] = $this->seedClientContext();
+        Sanctum::actingAs($agent);
+        $client = $this->postJson('/api/clients', [
+            'full_name' => 'New showing buyer', 'phone' => '+992900123456', 'contact_kind' => 'buyer',
+        ])->assertCreated()->json();
+        $this->postJson('/api/bookings', [
+            'property_id' => $property->id, 'agent_id' => $agent->id, 'client_id' => $client['id'],
+            'start_time' => '2026-03-07T10:00:00+05:00', 'end_time' => '2026-03-07T11:00:00+05:00',
+        ])->assertCreated()->assertJsonPath('booking.crm_client_id', $client['id']);
+    }
+
     private function coAgentBookingContext(): array
     {
         $this->travelTo(Carbon::parse('2026-11-18T00:00:00Z'));
