@@ -103,7 +103,7 @@ class AuthRegistrationTest extends TestCase
         ])->assertUnauthorized();
     }
 
-    public function test_mobile_client_filters_route_is_available_for_authenticated_users(): void
+    public function test_mobile_client_filters_are_restricted_to_administrators(): void
     {
         $role = Role::create(['name' => 'Agent', 'slug' => 'agent']);
         $user = User::create([
@@ -115,6 +115,14 @@ class AuthRegistrationTest extends TestCase
             'auth_method' => 'sms',
         ]);
 
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/mobile/clients/filters')->assertForbidden()->assertJsonPath('code', 'CRM_ADMIN_ONLY');
+
+        $adminRole = Role::create(['name' => 'Admin', 'slug' => 'admin']);
+        $user->role_id = $adminRole->id;
+        $user->save();
+        $user->unsetRelation('role');
         Sanctum::actingAs($user);
 
         $response = $this->getJson('/api/mobile/clients/filters');
