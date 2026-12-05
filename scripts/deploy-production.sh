@@ -158,9 +158,11 @@ fresh_cache() {
   printf '%s\n' "$dir"
 }
 # Capture stdout as root. No application code opens a privileged backup path.
-"$runtime" "$repo" "$cache_dir" "$private/runtime.env" /usr/local/lib/aura-deploy/backup-database.php > "$backup/database.sql"
-test -s "$backup/database.sql"
-gzip "$backup/database.sql"
+# Stream compression avoids reserving space for the full uncompressed database.
+# pipefail propagates backup failures even when gzip successfully closes its stream.
+"$runtime" "$repo" "$cache_dir" "$private/runtime.env" /usr/local/lib/aura-deploy/backup-database.php | gzip > "$backup/database.sql.gz"
+test -s "$backup/database.sql.gz"
+gzip -t "$backup/database.sql.gz"
 
 install -m 0600 /dev/null "$stage/.env"
 chmod 0755 "$stage" # Traversable only through the private service's bind mount.

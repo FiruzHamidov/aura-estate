@@ -39,6 +39,14 @@ class ProductionDeployContractTest extends TestCase
         $this->assertGreaterThan($queueVerification, $postSwitchCheck);
     }
 
+    public function test_database_backup_streams_compression_with_failure_propagation(): void
+    {
+        $this->assertStringContainsString('set -Eeuo pipefail', $this->deploy);
+        $this->assertStringContainsString('backup-database.php | gzip > "$backup/database.sql.gz"', $this->deploy);
+        $this->assertStringContainsString('gzip -t "$backup/database.sql.gz"', $this->deploy);
+        $this->assertStringNotContainsString('> "$backup/database.sql"', $this->deploy);
+    }
+
     public function test_deploy_rotates_recovery_backups_and_removes_stale_builds(): void
     {
         $this->assertStringContainsString('prune_backend_artifacts()', $this->deploy);
