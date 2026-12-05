@@ -25,6 +25,7 @@ final class ClientListFilters
             'source_ids.*' => ['integer', 'distinct', Rule::exists('client_sources', 'id')],
             'contact_kind' => ['nullable', Rule::in(Client::contactKinds())],
             'is_business' => 'nullable|boolean',
+            'has_needs' => 'nullable|boolean',
             'has_open_needs' => 'nullable|boolean',
             'need_status_id' => 'nullable|integer|exists:client_need_statuses,id',
             'need_type_id' => 'nullable|integer|exists:client_need_types,id',
@@ -112,6 +113,10 @@ final class ClientListFilters
 
         if (array_key_exists('is_business', $validated) && $validated['is_business'] !== null) {
             $query->whereHas('type', fn ($builder) => $builder->where('is_business', $validated['is_business']));
+        }
+
+        if (!empty($validated['has_needs'])) {
+            $query->whereHas('needs');
         }
 
         if (array_key_exists('has_open_needs', $validated) && $validated['has_open_needs'] !== null) {
