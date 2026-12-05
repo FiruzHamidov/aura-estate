@@ -2450,7 +2450,7 @@ class PropertyConstructionFieldsTest extends TestCase
             ->assertJsonPath('capabilities.can_view_history', false);
         $this->getJson('/api/properties/'.$property->id.'/logs')->assertForbidden();
         $grant(['properties.closed.view', 'properties.history.view']);
-        foreach (['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted'] as $status) {
+        foreach (['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted', 'denied'] as $status) {
             $property->forceFill(['moderation_status' => $status])->save();
             $this->getJson('/api/properties/'.$property->id)->assertOk();
             $this->getJson('/api/properties/'.$property->id.'/logs')->assertOk();
@@ -2486,7 +2486,7 @@ class PropertyConstructionFieldsTest extends TestCase
             ->assertJsonPath('capabilities.can_edit', false);
         $this->getJson('/api/properties/'.$property->id.'/logs')->assertOk();
         $this->postJson('/api/properties/'.$property->id.'/refresh-listing-date')->assertForbidden();
-        foreach (['draft', 'pending', 'denied'] as $status) {
+        foreach (['draft', 'pending'] as $status) {
             $property->forceFill(['moderation_status' => $status])->save();
             $this->getJson('/api/properties/'.$property->id.'/logs')->assertForbidden();
         }

@@ -562,7 +562,7 @@ class PropertyShowAuthContactsTest extends TestCase
         foreach (['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted', 'pending', 'denied'] as $state) {
             $property = Property::create(['title' => 'Access test', 'type_id' => $type->id, 'status_id' => $status->id,
                 'price' => 100, 'moderation_status' => $state, 'created_by' => $user->id]);
-            $allowed = in_array($state, ['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted'], true);
+            $allowed = in_array($state, ['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted', 'denied'], true);
             $this->withToken($token)->getJson('/api/properties/'.$property->id)->assertStatus($allowed ? 200 : 404);
             $this->withToken($token)->getJson('/api/properties/'.$property->id.'/logs')->assertStatus($allowed ? 200 : 403);
             $access = app(\App\Services\PropertyModeration\PropertyModerationAccess::class);

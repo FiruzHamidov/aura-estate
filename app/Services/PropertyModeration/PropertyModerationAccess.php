@@ -25,7 +25,7 @@ final class PropertyModerationAccess
         if ($user->usesAssignedGroupScope() && ! app(RopGroupAccess::class)->allows($user, $property)) return false;
 
         return $user->hasPermission('properties.closed.view')
-            && in_array($property->moderation_status, config('security-property-control.trigger_statuses', []), true);
+            && in_array($property->moderation_status, config('security-property-control.report_statuses', []), true);
     }
 
     public function canEdit(User $user, Property $property): bool

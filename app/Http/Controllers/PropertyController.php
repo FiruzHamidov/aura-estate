@@ -1116,7 +1116,7 @@ class PropertyController extends Controller
         $user = auth()->user();
         $query = Property::query()->with(array_merge($this->propertyListRelations(), ['saleAgents']));
         if ($user?->hasPermission('properties.list.closed_only')) {
-            $query->whereIn('properties.moderation_status', config('security-property-control.trigger_statuses', []));
+            $query->whereIn('properties.moderation_status', config('security-property-control.report_statuses', []));
         }
 
         return $this->scopePropertyList($query, $user, $request);
