@@ -72,6 +72,15 @@ final class NotificationType
     public const DAILY_REPORT_REMINDER = 'daily_report_reminder';
     public const ATTENDANCE_DEVICE_OFFLINE = 'attendance_device_offline';
 
+    /** Events whose destination or workflow belongs to the restricted CRM. */
+    public static function crmTypes(): array
+    {
+        return array_values(array_filter(self::all(), static fn (string $type) =>
+            str_starts_with($type, 'lead_') || str_starts_with($type, 'deal_')
+            || str_starts_with($type, 'property_control_') || str_starts_with($type, 'owner_call_')
+            || str_starts_with($type, 'motivation_manager_') || str_starts_with($type, 'motivation_agent_')));
+    }
+
     public static function all(): array
     {
         return [

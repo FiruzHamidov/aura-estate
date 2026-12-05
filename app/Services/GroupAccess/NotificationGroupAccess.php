@@ -42,6 +42,9 @@ final class NotificationGroupAccess
 
     public function scope(Builder $query, User $recipient): Builder
     {
+        if (! \App\Services\Crm\CrmAccess::allows($recipient)) {
+            $query->whereNotIn('notifications.type', \App\Support\Notifications\NotificationType::crmTypes());
+        }
         $query->whereIn('notifications.user_id', User::query()->whereKey($recipient->id)
             ->where('status', User::STATUS_ACTIVE)->select('users.id'));
         if (! $recipient->usesAssignedGroupScope()) return $query;

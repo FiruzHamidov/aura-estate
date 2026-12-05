@@ -12,7 +12,7 @@ final class OwnerCallAccess
 {
     public function enabled(User $user): bool
     {
-        return $user->status === User::STATUS_ACTIVE && ! $user->isDeletedAccount()
+        return CrmAccess::allows($user) && $user->status === User::STATUS_ACTIVE && ! $user->isDeletedAccount()
             && $user->hasPermission('properties.list.internal') && ! ClientPresentation::enabled()
             && in_array($user->role?->slug, ['agent', 'mop', 'rop', 'branch_director', 'admin', 'superadmin'], true);
     }
