@@ -8,7 +8,13 @@ final class CrmAccess
 {
     public static function administratorsOnly(): bool
     {
-        return (bool) config('crm.administrators_only', true);
+        return (bool) config('crm.administrators_only', false);
+    }
+
+    public static function allowsNotifications(?User $user): bool
+    {
+        return $user !== null && (! config('crm.notifications_administrators_only', true)
+            || in_array($user->role?->slug, ['admin', 'superadmin'], true));
     }
 
     public static function allows(?User $user): bool

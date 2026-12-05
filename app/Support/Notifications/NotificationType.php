@@ -76,7 +76,8 @@ final class NotificationType
     public static function crmTypes(): array
     {
         return array_values(array_filter(self::all(), static fn (string $type) =>
-            str_starts_with($type, 'lead_') || str_starts_with($type, 'deal_')
+            in_array($type, [self::DAILY_REPORT_REMINDER, self::KPI_EARLY_RISK], true)
+            || str_starts_with($type, 'lead_') || str_starts_with($type, 'deal_')
             || str_starts_with($type, 'property_control_') || str_starts_with($type, 'owner_call_')
             || str_starts_with($type, 'motivation_manager_') || str_starts_with($type, 'motivation_agent_')));
     }

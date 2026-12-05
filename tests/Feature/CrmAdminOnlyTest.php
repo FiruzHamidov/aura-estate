@@ -15,6 +15,23 @@ use Tests\TestCase;
 
 class CrmAdminOnlyTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // Retain coverage for the optional emergency module restriction.
+        config(['crm.administrators_only' => true]);
+    }
+
+    public function test_crm_is_open_by_default_and_notifications_are_separate(): void
+    {
+        $defaults = require base_path('config/crm.php');
+        $this->assertFalse($defaults['administrators_only']);
+        config(['crm.administrators_only' => false]);
+        $this->assertTrue(CrmAccess::allows($this->user('agent')));
+        $this->assertFalse(CrmAccess::allowsNotifications($this->user('agent')));
+        $this->assertTrue(CrmAccess::allowsNotifications($this->user('admin')));
+    }
+
     private function user(string $role): User
     {
         $user = new User(['name' => 'Test', 'status' => 'active']);
@@ -68,6 +85,7 @@ class CrmAdminOnlyTest extends TestCase
 
     public function test_crm_notifications_are_hidden_and_not_delivered(): void
     {
+        config(['crm.administrators_only' => false]);
         foreach (NotificationType::crmTypes() as $type) {
             $this->assertFalse(NotificationDeliveryAccess::allowsType($type, $this->user('agent')));
             if ($type !== NotificationType::DEAL_ACTIVITY_OVERDUE) {

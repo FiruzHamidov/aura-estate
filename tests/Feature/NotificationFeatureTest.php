@@ -31,8 +31,8 @@ class NotificationFeatureTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // Exercise the underlying workflow for when employee CRM access is restored.
-        config(['crm.administrators_only' => false]);
+        // Test delivery policies with notifications enabled; muted mode has separate coverage.
+        config(['crm.administrators_only' => false, 'crm.notifications_administrators_only' => false]);
 
         Schema::dropAllTables();
 
