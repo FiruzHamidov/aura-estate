@@ -25,6 +25,15 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         parent::setUp();
 
         Schema::dropAllTables();
+        Schema::create('properties', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('owner_client_id')->nullable();
+            $table->softDeletes();
+            $table->unsignedBigInteger('buyer_client_id')->nullable();
+            $table->string('deal_status')->nullable();
+            $table->string('moderation_status')->nullable();
+        });
+
         (require database_path('migrations/2026_09_29_120000_create_client_catalog_claims_table.php'))->up();
         (require database_path('migrations/2026_11_10_100000_remove_client_catalog_daily_limit.php'))->up();
 
@@ -1368,12 +1377,6 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
 
     public function test_catalog_deletion_by_non_owner_preserves_deposit_guard_and_audits_soft_delete(): void
     {
-        Schema::create('properties', function (Blueprint $table) {
-            $table->id();
-            $table->unsignedBigInteger('buyer_client_id')->nullable();
-            $table->string('deal_status')->nullable();
-            $table->string('moderation_status')->nullable();
-        });
         [$owner, $branch] = $this->prepareAgentContext();
         $intern = $this->createUser(Role::create(['slug' => 'intern', 'name' => 'Intern']), $branch, 'Intern');
         $client = $this->createClient($branch, $owner, 'Delete me');
@@ -1412,6 +1415,7 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
     {
         $client = $this->createClient($branch, $agent, $name);
         DB::table('clients')->where('id', $client->id)->update(['created_at' => now()->subDays(30), 'updated_at' => now()->subDays(30)]);
+
         return $client;
     }
 
@@ -1429,6 +1433,83 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $response->assertOk()->assertJsonPath('total', count($expectedIds))->assertJsonCount(count($expectedIds), 'data');
         // Compare only client IDs, never IDs of nested branch/source/type records.
         $this->assertEqualsCanonicalizing($expectedIds, array_column($response->json('data'), 'id'));
+    }
+
+    public function test_catalog_excludes_owners_including_both_contacts_and_deleted_properties(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        $buyer = $this->createClient($branch, $agent, 'Buyer');
+        foreach ([null, now()] as $deleted) {
+            $owner = $this->createClient($branch, $agent, 'Owner');
+            $owner->update(['contact_kind' => 'both']);
+            DB::table('properties')->insert(['owner_client_id' => $owner->id, 'deleted_at' => $deleted]);
+            Sanctum::actingAs($agent);
+            $this->postJson('/api/client-catalog/'.$owner->id.'/claim')->assertConflict();
+            $this->postJson('/api/client-catalog/'.$owner->id.'/notes', ['note' => 'No'])->assertConflict();
+            $this->deleteJson('/api/client-catalog/'.$owner->id)->assertConflict();
+            $this->catalogNeed($owner, 500000);
+        }
+        $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $buyer->id);
+        $this->getJson('/api/client-catalog?list=interns')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 1);
+    }
+
+    public function test_catalog_rebalance_previews_and_applies_audited_transfers_without_touching_working_clients(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        $otherBranch = Branch::create(['name' => 'Second branch']);
+        $recipient = $this->createUser($agent->role, $otherBranch, 'Recipient');
+        $admin = $this->createUser(Role::create(['name' => 'Admin', 'slug' => 'admin']), $branch, 'Admin');
+        Sanctum::actingAs($admin);
+        Schema::create('group_access_audit_logs', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('actor_id')->nullable();
+            $t->string('event');
+            $t->string('subject_type');
+            $t->unsignedBigInteger('subject_id');
+            $t->json('old_values');
+            $t->json('new_values');
+            $t->text('reason')->nullable();
+            $t->string('trace_id')->nullable();
+            $t->timestamp('created_at');
+        });
+        for ($i = 0; $i < 6; $i++) {
+            $this->createClient($branch, $agent, 'Pool '.$i);
+        }
+        $working = $this->createClient($branch, $agent, 'Working');
+        $this->catalogNeed($working, 500000);
+        $owner = $this->createClient($branch, $agent, 'Property owner');
+        DB::table('properties')->insert(['owner_client_id' => $owner->id]);
+        $claimed = $this->createClient($branch, $agent, 'Claimed');
+        DB::table('client_catalog_claims')->insert(['client_id' => $claimed->id, 'user_id' => $agent->id, 'claimed_on' => now()->toDateString(), 'created_at' => now()]);
+        $service = app(\App\Services\Crm\ClientCatalogRebalance::class);
+        $plan = $service->run($admin);
+        $this->assertSame(6, $plan['total']);
+        $this->assertCount(3, $plan['moves']);
+        $this->assertDatabaseCount('group_access_audit_logs', 0);
+        try {
+            $service->run($admin, true, 'stale-plan');
+            $this->fail('An outdated plan must not be applied');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(409, $e->getStatusCode());
+        }
+        DB::unprepared("CREATE TRIGGER fail_second_audit BEFORE INSERT ON group_access_audit_logs WHEN (SELECT COUNT(*) FROM group_access_audit_logs) > 0 BEGIN SELECT RAISE(ABORT, 'audit failure'); END");
+        try {
+            $service->run($admin, true, $plan['hash']);
+            $this->fail('Audit failure must roll back every transfer');
+        } catch (\Illuminate\Database\QueryException $e) {
+            $this->assertStringContainsString('audit failure', $e->getMessage());
+        }
+        $this->assertDatabaseCount('group_access_audit_logs', 0);
+        $this->assertSame(0, Client::where('branch_group_id', $recipient->branch_group_id)->count());
+        DB::unprepared('DROP TRIGGER fail_second_audit');
+        $service->run($admin, true, $plan['hash']);
+        $this->assertSame(3, Client::where('branch_group_id', $recipient->branch_group_id)->count());
+        $this->assertDatabaseCount('group_access_audit_logs', 3);
+        foreach ([$working, $owner, $claimed] as $client) {
+            $this->assertEquals($agent->id, $client->fresh()->responsible_agent_id);
+        }
+        $this->assertSame([], $service->run($admin)['moves']);
     }
 
     private function prepareAgentContext(): array

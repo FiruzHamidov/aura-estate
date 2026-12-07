@@ -69,7 +69,14 @@ final class ClientCatalogService
 
     public function clients(array $lists, User $user, ?int $groupId = null): Builder
     {
-        return $this->scope(Client::query(), $user, $groupId)->whereNotIn('id', DB::table('client_catalog_claims')->select('client_id'))->where('status', 'active')
+        return $this->scope($this->eligible($lists), $user, $groupId);
+    }
+
+    /** Shared by listing, counts, writes and explicit redistribution. */
+    public function eligible(array $lists): Builder
+    {
+        return Client::query()->whereNotExists(fn ($owners) => $owners->selectRaw('1')->from('properties')
+            ->whereColumn('properties.owner_client_id', 'clients.id'))->whereNotIn('id', DB::table('client_catalog_claims')->select('client_id'))->where('status', 'active')
             ->where(function (Builder $clients) use ($lists) {
                 $budgetLists = array_values(array_diff($lists, ['unattended']));
                 if ($budgetLists !== []) {
