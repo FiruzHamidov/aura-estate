@@ -77,4 +77,53 @@ class ResidentialStructureController extends Controller
 
         return $saved->toArray() + ['image_url' => app(\App\Services\Residential\MediaAssets::class)->url($saved, 'preview', $request->user())];
     }
+
+    public function exception(Request $request, NewBuilding $new_building, int $record)
+    {
+        $this->access->ensureManage($request->user(), $new_building);
+        $input = $request->validate(['version' => 'required|integer|min:1', 'floor' => 'required|integer|between:0,200']);
+
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $new_building, $record, $input) {
+            $parent = NewBuilding::lockForUpdate()->findOrFail($new_building->id);
+            $this->access->ensureManage($request->user(), $parent);
+            abort_if($parent->publication_status === 'archived', 409, 'ЖК архивирован.');
+            $source = $parent->floorPlans()->lockForUpdate()->findOrFail($record);
+            app(\App\Services\Residential\InventoryWriter::class)->checkVersion($source, $input);
+            $floor = $input['floor'];
+            abort_if($floor < $source->floor_from || $floor > $source->floor_to, 422, 'Этаж должен входить в диапазон плана.');
+            if ($source->floor_from === $floor && $source->floor_to === $floor) {
+                return $source;
+            }
+            $old = $source->getAttributes();
+            $ranges = [];
+            if ($source->floor_from < $floor) {
+                $ranges[] = [$source->floor_from, $floor - 1];
+            }
+            if ($source->floor_to > $floor) {
+                $ranges[] = [$floor + 1, $source->floor_to];
+            }
+            // Media is immutable and retained by PlanImages. Segments may share the old image.
+            foreach ($ranges as [$from, $to]) {
+                $copy = $source->replicate();
+                $copy->floor_from = $from;
+                $copy->floor_to = $to;
+                $copy->version = 1;
+                $copy->save();
+            }
+            $source->floor_from = $floor;
+            $source->floor_to = $floor;
+            $source->version++;
+            $source->save();
+            $parent->version++;
+            $parent->inventory_revision++;
+            if (! $this->access->canPublish($request->user(), $parent) && $parent->publication_status === 'published') {
+                $parent->publication_status = 'pending';
+                $parent->moderation_status = 'pending';
+            }
+            $parent->save();
+            app(\App\Services\Crm\AuditLogger::class)->log($source, $request->user(), 'residential.plan.split', $old, $source->getAttributes(), 'Индивидуальный план этажа');
+
+            return $source;
+        }, 3);
+    }
 }

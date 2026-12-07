@@ -46,7 +46,7 @@ final class StructureWriter
                     'block_id' => ['required', 'integer', Rule::exists('new_building_blocks', 'id')->where('new_building_id', $parent->id)->whereNull('archived_at')],
                     'entrance_id' => ['required', 'integer', Rule::exists('new_building_entrances', 'id')->where('new_building_id', $parent->id)->where('block_id', $input['block_id'] ?? null)],
                     'floor_from' => 'required|integer|between:0,200', 'floor_to' => 'required|integer|between:0,200|gte:floor_from',
-                    'alt' => 'nullable|string|max:255', 'unit_regions' => 'nullable|array|max:500',
+                    'alt' => 'nullable|string|max:255', 'unit_regions' => 'nullable|array|max:500', 'region_binding' => 'sometimes|in:unit,position', 'position_regions' => 'nullable|array|max:500',
                 ],
                 default => abort(404),
             };
@@ -67,7 +67,13 @@ final class StructureWriter
                     throw ValidationException::withMessages(['floor_from' => 'Для этих этажей уже есть план. Измените существующий или выберите непересекающийся диапазон.']);
                 }
                 $allowed = $parent->units()->where('block_id', $record->block_id)->where('entrance_id', $record->entrance_id)->whereBetween('floor', [$record->floor_from, $record->floor_to])->pluck('id')->map(fn ($id) => (int) $id)->all();
-                $record->unit_regions = app(PlanRegions::class)->validate($record->unit_regions ?? [], 'unit_id', $allowed);
+                if ($record->region_binding === 'position') {
+                    $record->position_regions = app(PlanRegions::class)->validate($record->position_regions ?? [], 'position_on_floor', range(1, 500));
+                    $record->unit_regions = [];
+                } else {
+                    $record->unit_regions = app(PlanRegions::class)->validate($record->unit_regions ?? [], 'unit_id', $allowed);
+                    $record->position_regions = [];
+                }
             }
             if ($kind === 'blocks') {
                 if ($record->floors_from !== null && $record->floors_to !== null && $record->floors_from > $record->floors_to) {
@@ -130,6 +136,7 @@ final class StructureWriter
 
     private function reviewParent(NewBuilding $parent, User $actor): void
     {
+        $parent->increment('inventory_revision');
         if (! $this->access->canPublish($actor, $parent) && InventoryStatus::building($parent->getAttributes()) === 'published') {
             $this->inventory->building($actor, ['version' => $parent->version, 'publication_status' => 'pending', 'change_reason' => 'Изменена структура ЖК'], $parent);
 

@@ -84,6 +84,7 @@ final class ResidentialSchema
             '2026_08_28_175000_allow_unknown_building_characteristics.php',
             '2026_08_28_200000_add_residential_media_variants.php',
             '2026_08_28_210000_create_residential_media_migrations.php',
+            '2026_12_07_150000_add_residential_generation.php',
         ] as $migration) {
             (require database_path('migrations/'.$migration))->up();
         }
