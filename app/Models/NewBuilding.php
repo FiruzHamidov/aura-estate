@@ -12,6 +12,8 @@ class NewBuilding extends Model
 {
     use \App\Models\Concerns\NormalizesVerificationDate;
 
+    protected $hidden = ['draft_request_key'];
+
     protected $fillable = [
         'title', 'description', 'developer_id', 'construction_stage_id', 'material_id',
         'location_id', 'installment_available', 'heating', 'has_terrace',
@@ -30,7 +32,7 @@ class NewBuilding extends Model
         'longitude' => 'decimal:8',
         'completion_at' => 'date:Y-m-d',
         'ceiling_height' => 'decimal:2',
-        'data_verified_at' => 'datetime', 'published_at' => 'datetime', 'advantages' => 'array', 'version' => 'integer',
+        'data_verified_at' => 'datetime', 'published_at' => 'datetime', 'advantages' => 'array', 'version' => 'integer', 'inventory_revision' => 'integer',
     ];
 
     public function developer(): BelongsTo

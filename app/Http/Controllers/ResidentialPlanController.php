@@ -42,11 +42,16 @@ final class ResidentialPlanController extends Controller
         }
         $allowed = $new_building->units()->availability(['available', 'reserved', 'sold'])
             ->where('entrance_id', $unit->entrance_id)->where('floor', $unit->floor)
-            ->get(['id', 'number', 'name'])->keyBy('id');
+            ->get(['id', 'number', 'name', 'position_on_floor'])->keyBy('id');
+        $resolved = $plan->unit_regions ?? [];
+        if ($plan->region_binding === 'position') {
+            $byPosition = $allowed->keyBy('position_on_floor');
+            $resolved = collect($plan->position_regions ?? [])->filter(fn ($r) => $byPosition->has($r['position_on_floor']))->map(fn ($r) => ['unit_id' => $byPosition->get($r['position_on_floor'])->id, 'points' => $r['points']])->all();
+        }
 
         return ['data' => $plan->only(['id', 'block_id', 'entrance_id', 'floor_from', 'floor_to', 'alt', 'width', 'height']) + [
             'image_url' => $media->url($plan), 'original_url' => $media->url($plan, 'original'),
-            'unit_regions' => collect($plan->unit_regions ?? [])
+            'unit_regions' => collect($resolved)
                 ->filter(fn ($region) => $allowed->has($region['unit_id']))
                 ->map(fn ($region) => [
                     'unit_id' => (int) $region['unit_id'],

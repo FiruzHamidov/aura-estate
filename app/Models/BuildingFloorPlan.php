@@ -7,9 +7,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class BuildingFloorPlan extends Model
 {
-    protected $fillable = ['new_building_id', 'block_id', 'entrance_id', 'floor_from', 'floor_to', 'image_path', 'alt', 'unit_regions', 'version', 'storage_disk', 'original_path', 'width', 'height', 'variants'];
+    protected $fillable = ['new_building_id', 'block_id', 'entrance_id', 'floor_from', 'floor_to', 'image_path', 'alt', 'unit_regions', 'region_binding', 'position_regions', 'version', 'storage_disk', 'original_path', 'width', 'height', 'variants'];
 
-    protected $casts = ['unit_regions' => 'array', 'version' => 'integer', 'variants' => 'array'];
+    protected $casts = ['unit_regions' => 'array', 'position_regions' => 'array', 'version' => 'integer', 'variants' => 'array'];
 
     public function newBuilding(): BelongsTo
     {

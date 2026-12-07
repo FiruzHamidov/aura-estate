@@ -10,7 +10,7 @@ final class ResidentialAccess
 {
     public function global(?User $user): bool
     {
-        return ($user?->hasPermission('new_buildings.manage_all') ?? false);
+        return $user?->hasPermission('new_buildings.manage_all') ?? false;
     }
 
     public function canCreate(?User $user): bool
@@ -61,6 +61,6 @@ final class ResidentialAccess
         $manage = $this->canManage($user, $building);
         $publish = $this->canPublish($user, $building);
 
-        return ['edit' => $manage, 'submit' => $manage, 'publish' => $publish, 'archive' => $publish, 'import' => $publish, 'assign_responsible' => $manage && $user->hasPermission('new_buildings.assign'), 'change_availability' => $manage];
+        return ['generate_units' => $manage && config('residential.generation_enabled', true), 'manage_templates' => $manage, 'bulk_price' => $publish, 'bulk_availability' => $publish, 'view_inventory' => $manage, 'edit' => $manage, 'submit' => $manage, 'publish' => $publish, 'archive' => $publish, 'import' => $publish, 'assign_responsible' => $manage && $user->hasPermission('new_buildings.assign'), 'change_availability' => $manage];
     }
 }

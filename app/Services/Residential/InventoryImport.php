@@ -68,6 +68,9 @@ final class InventoryImport
                         $entry['errors']['unit_id'] = ['Квартира не найдена в этом ЖК.'];
                     }
                 }
+                if ($unit && isset($row['expected_version'])) {
+                    abort_unless((int) $unit->version === (int) $row['expected_version'], 409, 'Выбранная квартира изменилась. Обновите шахматку и выбор.');
+                }
                 if ($unit) {
                     $entry['unit_id'] = $unit->id;
                 }

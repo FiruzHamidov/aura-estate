@@ -4,8 +4,6 @@ namespace App\Services\Residential;
 
 use App\Models\DeveloperUnit;
 use App\Models\NewBuilding;
-use App\Models\NewBuildingEntrance;
-use App\Models\UnitLayout;
 use App\Models\User;
 use App\Services\Crm\AuditLogger;
 use Illuminate\Support\Facades\DB;
@@ -142,7 +140,7 @@ final class InventoryWriter
             $record->fill($values);
             $record->publication_status = $publication;
             $record->availability_status = $availability;
-            $this->validateUnitLinks($record, $parent);
+            app(InventoryCandidateValidator::class)->links($record, $parent);
             foreach (['living_area', 'kitchen_area'] as $field) {
                 if ($record->$field !== null && (float) $record->$field > (float) $record->area) {
                     throw ValidationException::withMessages([$field => 'Значение превышает общую площадь.']);
@@ -169,6 +167,7 @@ final class InventoryWriter
             $this->snapshot($record, $old, 'developer_unit');
             $record->version = $record->exists ? $record->version + 1 : 1;
             $record->save();
+            $parent->increment('inventory_revision');
             $this->audit->log($record, $actor, $old ? 'residential.updated' : 'residential.created', $old, $record->getAttributes(), $data['change_reason'] ?? null);
 
             return $record->refresh();
@@ -225,37 +224,6 @@ final class InventoryWriter
             if (empty($data[$field])) {
                 throw ValidationException::withMessages([$field => 'Уточните срок сдачи.']);
             }
-        }
-    }
-
-    private function validateUnitLinks(DeveloperUnit $unit, NewBuilding $building): void
-    {
-        if ($unit->block_id && ! $building->blocks()->whereNull('archived_at')->whereKey($unit->block_id)->exists()) {
-            throw ValidationException::withMessages(['block_id' => 'Корпус не принадлежит ЖК или архивирован.']);
-        }
-        if ($unit->layout_id && ! UnitLayout::query()->where('new_building_id', $building->id)->whereKey($unit->layout_id)->exists()) {
-            throw ValidationException::withMessages(['layout_id' => 'Планировка не принадлежит ЖК.']);
-        }
-        if ($unit->entrance_id) {
-            $entrance = NewBuildingEntrance::query()->where('new_building_id', $building->id)->where('block_id', $unit->block_id)->find($unit->entrance_id);
-            if (! $entrance) {
-                throw ValidationException::withMessages(['entrance_id' => 'Подъезд не принадлежит выбранному корпусу.']);
-            }
-            if ($unit->floor !== null && ($unit->floor < $entrance->residential_floor_from || $unit->floor > $entrance->residential_floor_to || in_array((int) $unit->floor, $entrance->technical_floors ?? [], true))) {
-                throw ValidationException::withMessages(['floor' => 'Укажите жилой этаж этого подъезда.']);
-            }
-            $siblings = $building->units()->where('entrance_id', $entrance->id)->when($unit->exists, fn ($q) => $q->whereKeyNot($unit->id));
-            if ($unit->number !== null && $unit->number !== '' && (clone $siblings)->where('number', $unit->number)->exists()) {
-                throw ValidationException::withMessages(['number' => 'Номер уже занят в этом подъезде.']);
-            }
-            if ($unit->position_on_floor !== null && ($unit->floor === null || (clone $siblings)->where('floor', $unit->floor)->where('position_on_floor', $unit->position_on_floor)->exists())) {
-                throw ValidationException::withMessages(['position_on_floor' => 'Укажите свободную позицию на жилом этаже.']);
-            }
-        } elseif ($unit->position_on_floor !== null || $unit->number !== null) {
-            throw ValidationException::withMessages(['entrance_id' => 'Для номера и позиции выберите подъезд.']);
-        }
-        if ($unit->external_id !== null && $unit->external_id !== '' && $building->units()->where('external_id', $unit->external_id)->when($unit->exists, fn ($q) => $q->whereKeyNot($unit->id))->exists()) {
-            throw ValidationException::withMessages(['external_id' => 'Внешний ID уже используется в этом ЖК.']);
         }
     }
 
