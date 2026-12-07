@@ -162,6 +162,7 @@ foreach ($expansions as $file) {
 }
 $check(true, 'all twelve additive migrations apply, reverse before new writes, and reapply');
 
+$migrate('2026_12_07_150000_add_residential_generation.php');
 $writer = app(InventoryWriter::class);
 $structure = app(StructureWriter::class);
 $query = app(InventoryQuery::class);
@@ -284,6 +285,60 @@ $check($savedOriginal === $legacyBefore, 'MySQL JSON snapshot retains every orig
 $check($changed->rooms === null && $changed->bedrooms === 0 && $changed->total_price === $legacyRecord->total_price && $changed->price_per_sqm === $legacyRecord->price_per_sqm, 'legacy first edit does not invent studio or recalculate original prices');
 $writer->unit($actor, $legacyBuilding, ['version' => $changed->version, 'name' => 'QA reviewed legacy'], $changed);
 $check(DB::table('residential_inventory_snapshots')->where('entity_type', 'developer_unit')->where('entity_id', $legacyUnit)->count() === 1, 'further edits keep the original legacy snapshot without duplicates');
+// Real competing generation requests on independent InnoDB connections.
+$generator = app(\App\Services\Residential\InventoryGeneration::class);
+$generationBuilding = $writer->building($actor, ['title' => 'Generation QA']);
+$generationBlock = $structure->save($actor, $generationBuilding, 'blocks', ['name' => 'A', 'floors_from' => 1, 'floors_to' => 16]);
+$generationEntrance = $structure->save($actor, $generationBuilding, 'entrances', ['block_id' => $generationBlock->id, 'name' => '1', 'residential_floor_from' => 2, 'residential_floor_to' => 15]);
+$payload = ['request_key' => (string) \Illuminate\Support\Str::uuid(), 'building_version' => $generationBuilding->fresh()->version, 'inventory_revision' => $generationBuilding->fresh()->inventory_revision, 'block_id' => $generationBlock->id, 'entrance_id' => $generationEntrance->id, 'entrance_version' => $generationEntrance->version, 'floors' => range(2, 15), 'positions' => array_map(fn ($n) => ['position_on_floor' => $n, 'rooms' => $n % 4, 'area' => '42.15', 'pricing_basis' => 'per_sqm', 'price_per_sqm' => '12345.67'], range(1, 6)), 'numbering' => ['mode' => 'sequential', 'first_number' => 5]];
+$start = microtime(true);
+$one = $generator->preview($actor, $generationBuilding, $payload);
+$previewMs = round((microtime(true) - $start) * 1000);
+$two = $generator->preview($actor, $generationBuilding, [...$payload, 'request_key' => (string) \Illuminate\Support\Str::uuid()]);
+$check($one->counts['create'] === 84 && $generationBuilding->units()->count() === 0, 'MySQL generation preview resolves 84 without writing units');
+if (! function_exists('pcntl_fork')) {
+    throw new RuntimeException('pcntl is required for concurrent generation rehearsal');
+}
+DB::disconnect();
+$pid = pcntl_fork();
+if ($pid === -1) {
+    throw new RuntimeException('Cannot fork generation competitor');
+}
+if ($pid === 0) {
+    DB::reconnect();
+    while (! file_exists($run.'/generation-start')) {
+        usleep(1000);
+    }
+    try {
+        $generator->apply($actor, $generationBuilding, $two->id, $two->request_hash);
+        $status = 200;
+    } catch (HttpExceptionInterface $error) {
+        $status = $error->getStatusCode();
+    }
+    file_put_contents($run.'/generation-child', (string) $status);
+    DB::disconnect();
+    exit(0);
+}
+DB::reconnect();
+file_put_contents($run.'/generation-start', 'go');
+$start = microtime(true);
+try {
+    $generator->apply($actor, $generationBuilding, $one->id, $one->request_hash);
+    $status = 200;
+} catch (HttpExceptionInterface $error) {
+    $status = $error->getStatusCode();
+}
+$applyMs = round((microtime(true) - $start) * 1000);
+pcntl_waitpid($pid, $childStatus);
+$statuses = [$status, (int) file_get_contents($run.'/generation-child')];
+sort($statuses);
+$check($statuses === [200, 409] && $generationBuilding->units()->count() === 84, 'concurrent MySQL generation: exactly one apply succeeds, other 409, exactly 84 units');
+$winner = $status === 200 ? $one : $two;
+$generator->apply($actor, $generationBuilding, $winner->id, $winner->request_hash);
+$check($generationBuilding->units()->count() === 84, 'generation receipt is idempotent on MySQL');
+$check($generationBuilding->units()->first()->total_price === '520369.99', 'generation rounds decimal money consistently on MySQL');
+$check(true, "MySQL generation 84: preview {$previewMs} ms, competing apply {$applyMs} ms");
+
 $recovery = isset($argv[2]) ? \Tests\Support\ResidentialMysqlRecovery::run($root, $run, $database, $leadInput, $check) : null;
 file_put_contents($run.'/report.json', json_encode(['status' => 'passed', 'server' => $server, 'database' => $database, 'checks' => $checks, 'migrations' => $migrations, 'recovery' => $recovery], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 echo count($checks).' checks passed. Report: '.$run.'/report.json'.PHP_EOL;

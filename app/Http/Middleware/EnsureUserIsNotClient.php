@@ -66,6 +66,8 @@ class EnsureUserIsNotClient
             \App\Http\Controllers\NewBuildingPhotoController::class,
             \App\Http\Controllers\DeveloperUnitController::class,
             \App\Http\Controllers\DeveloperUnitPhotoController::class,
+            \App\Http\Controllers\ResidentialGenerationController::class,
+            \App\Http\Controllers\ResidentialEditorController::class,
             \App\Http\Controllers\ResidentialStructureController::class,
             \App\Http\Controllers\ResidentialPlanController::class,
         ], true) && $user?->hasPermission('new_buildings.manage')) {

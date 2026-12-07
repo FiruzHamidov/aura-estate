@@ -36,6 +36,7 @@ final class PlanImages
                 $record->save();
                 if ($kind === 'floor-plans' && ! empty($old['image_path'])) {
                     $record->unit_regions = [];
+                    $record->position_regions = [];
                     $record->save();
                 }
                 $this->audit->log($record, $actor, 'residential.plan.image', $old, $record->getAttributes());

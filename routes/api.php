@@ -759,6 +759,19 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::apiResource('new-buildings', NewBuildingController::class)->except(['index', 'show']);
         Route::get('admin/new-buildings', [NewBuildingController::class, 'adminIndex']);
         Route::get('admin/new-buildings/{new_building}', [NewBuildingController::class, 'adminShow']);
+        Route::get('admin/new-buildings/{new_building}/unit-generations', [\App\Http\Controllers\ResidentialGenerationController::class, 'index']);
+        Route::post('admin/new-buildings/{new_building}/unit-generations/preview', [\App\Http\Controllers\ResidentialGenerationController::class, 'preview'])->middleware('throttle:10,1');
+        Route::get('admin/new-buildings/{new_building}/unit-generations/{batch}', [\App\Http\Controllers\ResidentialGenerationController::class, 'show']);
+        Route::post('admin/new-buildings/{new_building}/unit-generations/{batch}/apply', [\App\Http\Controllers\ResidentialGenerationController::class, 'apply'])->middleware('throttle:10,1');
+        Route::get('admin/new-buildings/{new_building}/floor-templates', [\App\Http\Controllers\ResidentialGenerationController::class, 'templates']);
+        Route::get('admin/new-buildings/{new_building}/floor-templates/{template}', [\App\Http\Controllers\ResidentialGenerationController::class, 'template']);
+        Route::post('admin/new-buildings/{new_building}/floor-templates', [\App\Http\Controllers\ResidentialGenerationController::class, 'saveTemplate']);
+        Route::patch('admin/new-buildings/{new_building}/floor-templates/{template}', [\App\Http\Controllers\ResidentialGenerationController::class, 'saveTemplate']);
+        Route::delete('admin/new-buildings/{new_building}/floor-templates/{template}', [\App\Http\Controllers\ResidentialGenerationController::class, 'deleteTemplate']);
+        Route::post('admin/new-building-drafts', [\App\Http\Controllers\ResidentialEditorController::class, 'draft']);
+        Route::get('admin/new-buildings/{new_building}/availability-grid', [\App\Http\Controllers\ResidentialEditorController::class, 'grid']);
+        Route::get('admin/new-buildings/{new_building}/readiness', [\App\Http\Controllers\ResidentialEditorController::class, 'readiness']);
+        Route::post('admin/new-buildings/{new_building}/submit-review', [\App\Http\Controllers\ResidentialEditorController::class, 'submit']);
         Route::get('admin/new-buildings/{new_building}/consultants', [NewBuildingController::class, 'consultants']);
         Route::get('admin/new-buildings/{new_building}/units', [DeveloperUnitController::class, 'adminIndex']);
         Route::get('admin/new-buildings/{new_building}/units/{unit}', [DeveloperUnitController::class, 'adminShow']);
@@ -768,6 +781,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::patch('admin/new-buildings/{new_building}/{kind}/{record}', [\App\Http\Controllers\ResidentialStructureController::class, 'update'])->whereIn('kind', ['entrances', 'layouts', 'floor-plans']);
         Route::delete('admin/new-buildings/{new_building}/{kind}/{record}', [\App\Http\Controllers\ResidentialStructureController::class, 'destroy'])->whereIn('kind', ['entrances', 'layouts', 'floor-plans']);
         Route::post('admin/new-buildings/{new_building}/{kind}/{record}/image', [\App\Http\Controllers\ResidentialStructureController::class, 'image'])->whereIn('kind', ['layouts', 'floor-plans']);
+        Route::post('admin/new-buildings/{new_building}/floor-plans/{record}/exception', [\App\Http\Controllers\ResidentialStructureController::class, 'exception'])->whereNumber('record');
         Route::patch('admin/new-buildings/{new_building}/masterplan/{photo}/regions', [\App\Http\Controllers\ResidentialPlanController::class, 'regions'])->whereNumber('photo');
 
         Route::scopeBindings()->middleware(\App\Http\Middleware\ResidentialResourceAccess::class)->group(function () {
