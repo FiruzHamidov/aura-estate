@@ -641,8 +641,8 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertEquals(9000, $property->fresh()->company_commission_amount);
         $this->assertEquals(18000, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
         $this->assertSame(1, $facts->currentQuery()->count());
-        $participants = [['agent_id' => $actor->id, 'commission_amount' => 3000],
-            ['agent_id' => $seller->id, 'commission_amount' => 6000]];
+        $participants = [['agent_id' => $actor->id, 'role' => 'partner', 'commission_amount' => 3000],
+            ['agent_id' => $seller->id, 'role' => 'main', 'commission_amount' => 6000]];
         $manual = array_replace($corrected, ['version' => 4, 'agents' => $participants]);
         $this->postJson('/api/properties/'.$property->id.'/deal', $manual)->assertOk();
         $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $actor->id, 'agent_commission_amount' => 3000]);
@@ -650,11 +650,23 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($manual, ['version' => 5, 'agents' => $participants]))
             ->assertUnprocessable()->assertJsonPath('details.errors.agents.0', 'Сумма вознаграждений участников должна составлять 9000.00 TJS.');
         $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 6000]);
-        // Omission preserves manual allocation, empty list explicitly returns to automatic allocation.
+        // Omission preserves saved allocation; explicit empty or invalid allocations must roll back.
         $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($corrected, ['version' => 5]))->assertOk();
         $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 6000]);
-        $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($corrected, ['version' => 6, 'agents' => []]))->assertOk();
-        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 4500]);
+        foreach ([
+            [],
+            [['agent_id' => $seller->id, 'role' => 'main', 'commission_amount' => null]],
+            [['agent_id' => $actor->id, 'role' => 'partner', 'commission_amount' => 9000]],
+            [['agent_id' => $seller->id, 'role' => 'invalid', 'commission_amount' => 9000]],
+            [['agent_id' => $seller->id, 'role' => 'main', 'commission_amount' => -1]],
+            [['agent_id' => $seller->id, 'role' => 'main', 'commission_amount' => 9000.001]],
+            [['agent_id' => $seller->id, 'role' => 'main', 'commission_amount' => 10000]],
+            [['agent_id' => $seller->id, 'role' => 'main', 'commission_amount' => 4500], ['agent_id' => $seller->id, 'role' => 'partner', 'commission_amount' => 4500]],
+        ] as $invalid) {
+            $this->postJson('/api/properties/'.$property->id.'/deal', array_replace($corrected, ['version' => 6, 'agents' => $invalid]))->assertUnprocessable();
+            $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $seller->id, 'agent_commission_amount' => 6000]);
+            $this->assertEquals(6, $property->fresh()->moderation_version);
+        }
 
     }
 

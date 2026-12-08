@@ -65,10 +65,18 @@ final class SaleCommissionPolicy
         return array_filter($rows, fn ($row) => isset($row['commission_amount']) && $row['commission_amount'] !== '') ? $rows : [];
     }
 
-    public function validateParticipants(Property $property): void
+    public function validateParticipants(Property $property, bool $required = false): void
     {
-        $manual = $this->manualParticipants($property);
+        $raw = $property->sale_commission_participants;
+        $rows = is_array($raw) ? $raw : (json_decode($raw ?? 'null', true) ?? []);
+        if ($required && $rows === []) {
+            throw ValidationException::withMessages(['agents' => 'Укажите участников продажи и распределите агентскую часть комиссии.']);
+        }
+        $manual = $required ? $rows : $this->manualParticipants($property);
         if ($manual === []) return;
+        if ($required && ! in_array(app(SalesAttributionService::class)->primarySellerId($property), array_map(fn ($row) => (int) ($row['agent_id'] ?? 0), $manual), true)) {
+            throw ValidationException::withMessages(['agents' => 'Добавьте продавца сделки в распределение комиссии.']);
+        }
         $financials = $this->calculate($property);
         $gross = ResultAmount::convert($property->received_commission_amount, $property->received_commission_currency, 'TJS', $property->deal_fx_rate);
         if ($gross === null) {
