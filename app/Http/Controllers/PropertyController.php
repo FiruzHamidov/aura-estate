@@ -3616,7 +3616,21 @@ class PropertyController extends Controller
                 $locked->sale_commission_participants = json_encode(array_values(array_filter($request->input('agents', []) ?? [], fn ($agent) => ! empty($agent['agent_id']))), JSON_THROW_ON_ERROR);
             }
             $commissionPolicy->prepare($locked);
-            if ($locked->moderation_status === 'sold' && $locked->sale_commission_policy) $commissionPolicy->validateParticipants($locked);
+            if ($locked->moderation_status === 'sold' && $locked->sale_commission_policy) {
+                // Older clients and employees without assignment rights retain automatic allocation.
+                // Explicitly submitted empty/incomplete rosters must never silently fall back.
+                $automatic = ! $request->has('agents') && $commissionPolicy->manualParticipants($locked) === [];
+                $originalParticipants = $locked->sale_commission_participants;
+                if ($automatic) {
+                    $sellerId = app(\App\Services\SalesAttributionService::class)->primarySellerId($locked);
+                    $locked->sale_commission_participants = json_encode(array_map(fn ($row) => [
+                        'agent_id' => $row['user_id'], 'role' => $row['user_id'] === $sellerId ? 'main' : 'assistant',
+                        'commission_amount' => $row['amount'], 'commission_currency' => 'TJS',
+                    ], $commissionPolicy->calculate($locked)['participant_commissions']), JSON_THROW_ON_ERROR);
+                }
+                $commissionPolicy->validateParticipants($locked, required: true);
+                if ($automatic) $locked->sale_commission_participants = $originalParticipants;
+            }
             $locked->save();
 
             // 2️⃣ Агенты — заменяем только если клиент прислал список

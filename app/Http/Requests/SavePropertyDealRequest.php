@@ -86,8 +86,8 @@ class SavePropertyDealRequest extends FormRequest
              * =========================
              */
             'agents' => 'nullable|array|max:3',
-            'agents.*.agent_id' => 'nullable|exists:users,id|distinct',
-            'agents.*.role' => 'nullable|in:main,assistant,partner',
+            'agents.*.agent_id' => 'required|integer|exists:users,id|distinct',
+            'agents.*.role' => 'required|in:main,assistant,partner',
             'agents.*.commission_amount' => 'nullable|numeric|min:0|max:999999999999.99|decimal:0,2',
             'agents.*.commission_currency' => 'nullable|in:TJS,USD',
             'agents.*.paid_at' => 'nullable|date',
