@@ -294,7 +294,7 @@ class PropertyReportController extends Controller
         $closedQ = Property::query()->tap(fn ($q) => \App\Support\BranchVisibility::records($q))
             ->whereIn('moderation_status', $soldStatuses)
             ->whereBetween('sold_at', [$start, $end]);
-        $this->reportQuery->applyBranchAccessFilter($request, $closedQ, 'created_by', $salesUserExpr);
+        $this->reportQuery->applyBranchAccessFilter($request, $closedQ, 'created_by', $salesUserExpr, currentEmployeeScope: true);
         if ($request->filled('agent_id')) {
             $agentIds = $this->toArray($request->input('agent_id'));
             $closedQ->whereIn(DB::raw($salesUserExpr), array_map('intval', $agentIds));
@@ -303,9 +303,10 @@ class PropertyReportController extends Controller
         $depositQ = Property::query()->tap(fn ($q) => \App\Support\BranchVisibility::records($q))
             ->where('moderation_status', 'deposit')
             ->whereBetween('deposit_received_at', [$start, $end]);
-        $this->reportQuery->applyBranchAccessFilter($request, $depositQ, 'created_by', $authorExpr);
+        $depositOwner = $this->reportQuery->depositOwnerExpression();
+        $this->reportQuery->applyBranchAccessFilter($request, $depositQ, 'created_by', $depositOwner, currentEmployeeScope: true);
         if ($request->filled('agent_id')) {
-            $depositQ->whereIn(DB::raw($authorExpr), array_map('intval', $this->toArray($request->input('agent_id'))));
+            $depositQ->whereIn(DB::raw($depositOwner), array_map('intval', $this->toArray($request->input('agent_id'))));
         }
 
         $showsQ = Booking::query()->tap(fn ($q) => \App\Support\BranchVisibility::records($q))

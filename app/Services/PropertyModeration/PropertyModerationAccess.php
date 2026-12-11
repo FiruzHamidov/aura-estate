@@ -106,6 +106,17 @@ final class PropertyModerationAccess
             && ($this->canEdit($user, $property) || $user->hasPermission('properties.deal.colleague'));
     }
 
+    /** Deal participants may read their closed deal, without gaining general listing edit rights. */
+    public function canViewParticipatingDeal(User $user, Property $property): bool
+    {
+        if (! $this->canManageDeal($user, $property)
+            || ! in_array($property->deal_status ?? $property->moderation_status, ['deposit', 'sold', 'sold_by_owner', 'rented'], true)) {
+            return false;
+        }
+        return in_array((int) $user->id, [(int) $property->deposit_user_id, (int) $property->sale_user_id], true)
+            || (Schema::hasTable('property_agent_sales') && $property->saleAgents()->where('users.id', $user->id)->exists());
+    }
+
     public function canModerate(User $user, Property $property): bool
     {
         if ($user->usesAssignedGroupScope() && ! app(RopGroupAccess::class)->allows($user, $property)) {

@@ -519,6 +519,42 @@ class KpiConsistencyFeatureTest extends TestCase
         $this->getJson('/api/reports/employees?date_from=2026-10-01&date_to=2026-10-31')->assertOk()->assertJsonCount(0, 'data');
     }
 
+    public function test_deposit_is_credited_to_receiver_group_not_author_or_listing_group(): void
+    {
+        [$admin, $receiver, $branch, $receiverGroup] = $this->fixture();
+        $this->employeeReportProperties();
+        Schema::table('properties', fn (Blueprint $table) => $table->unsignedBigInteger('deposit_user_id')->nullable());
+        $authorGroup = BranchGroup::create(['name' => 'Author group', 'branch_id' => $branch->id]);
+        $listingGroup = BranchGroup::create(['name' => 'Listing group', 'branch_id' => $branch->id]);
+        $author = User::create(['name' => 'Author', 'phone' => '900990003', 'role_id' => $receiver->role_id,
+            'branch_id' => $branch->id, 'branch_group_id' => $authorGroup->id]);
+        \DB::table('properties')->insert(['created_by' => $author->id, 'agent_id' => $author->id,
+            'deposit_user_id' => $receiver->id, 'branch_id' => $branch->id, 'branch_group_id' => $listingGroup->id,
+            'moderation_status' => 'deposit', 'created_at' => '2026-09-01', 'deposit_received_at' => '2026-10-10']);
+        $url = '/api/reports/employees?date_from=2026-10-01&date_to=2026-10-31';
+        $result = $this->getJson($url.'&branch_group_id='.$receiverGroup->id)->assertOk();
+        $row = collect($result->json('data'))->firstWhere('employee_id', $receiver->id);
+        $this->assertSame(1, $row['by_status']['deposit']);
+        foreach ([$authorGroup->id, $listingGroup->id] as $group) {
+            $rows = $this->getJson($url.'&branch_group_id='.$group)->assertOk()->json('data');
+            $this->assertEquals(0, collect($rows)->sum(fn ($row) => $row['by_status']['deposit'] ?? 0));
+        }
+        $this->getJson($url.'&agent_id='.$receiver->id)->assertOk()->assertJsonPath('data.0.by_status.deposit', 1);
+        $this->assertSame($listingGroup->id, \DB::table('properties')->value('branch_group_id'));
+        Schema::create('bookings', function (Blueprint $table) {
+            $table->id(); $table->unsignedBigInteger('branch_group_id')->nullable(); $table->unsignedBigInteger('agent_id')->nullable(); $table->unsignedBigInteger('property_id')->nullable();
+            $table->unsignedBigInteger('client_id')->nullable(); $table->unsignedBigInteger('crm_client_id')->nullable(); $table->timestamp('start_time')->nullable();
+        });
+        $this->getJson('/api/reports/properties/monthly-comparison?month=2026-10&branch_group_id='.$receiverGroup->id)->assertOk()->assertJsonPath('current_month.kpi.deposit_total', 1);
+        $this->getJson('/api/reports/properties/monthly-comparison?month=2026-10&branch_group_id='.$authorGroup->id)->assertOk()->assertJsonPath('current_month.kpi.deposit_total', 0);
+        $ropRole = Role::create(['name' => 'ROP', 'slug' => 'rop']);
+        $rop = User::create(['name' => 'ROP', 'phone' => '900990005', 'role_id' => $ropRole->id, 'branch_id' => $branch->id]);
+        $rop->supervisedGroups()->attach($receiverGroup->id);
+        Sanctum::actingAs($rop);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.0.by_status.deposit', 1);
+        $this->getJson($url.'&branch_group_id='.$authorGroup->id)->assertForbidden();
+    }
+
     public function test_sales_follow_current_employee_across_groups_and_branches_for_all_history(): void
     {
         [$admin, $seller, $oldBranch, $oldGroup] = $this->fixture();
