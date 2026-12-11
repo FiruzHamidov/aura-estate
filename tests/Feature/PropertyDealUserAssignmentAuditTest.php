@@ -465,6 +465,55 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertEquals(1000, $property->deposit_amount);
     }
 
+    public function test_colleague_can_read_deposit_then_close_and_reopen_their_deal_without_listing_edit_access(): void
+    {
+        [$owner, $property] = $this->workflowFixture();
+        $role = Role::create(['name' => 'Agent', 'slug' => 'agent']);
+        $branch = Branch::create(['name' => 'Other branch']);
+        $seller = $this->makeUser($role, $branch->id, 'seller');
+        $stranger = $this->makeUser($role, $branch->id, 'stranger');
+        Schema::table('clients', fn (Blueprint $table) => $table->string('contact_kind')->nullable());
+        $buyer = \App\Models\Client::create(['full_name' => 'Deal buyer', 'phone' => '900000111', 'contact_kind' => 'buyer']);
+        $property->forceFill(['buyer_client_id' => $buyer->id])->saveQuietly();
+        Sanctum::actingAs($seller);
+        $url = '/api/properties/'.$property->id;
+        $this->getJson($url)->assertOk()->assertJsonPath('capabilities.can_edit', false)
+            ->assertJsonPath('capabilities.can_manage_deal', true)->assertJsonPath('moderation_version', 1);
+        $this->postJson($url.'/deal', $this->depositPayload(['version' => 1, 'buyer_client_id' => $buyer->id]))->assertOk();
+        $this->getJson($url)->assertOk()->assertJsonPath('moderation_version', 2)
+            ->assertJsonPath('buyer_client.id', $buyer->id)->assertJsonPath('deposit_user_id', $seller->id)
+            ->assertJsonPath('planned_contract_signed_at', '2026-05-15')
+            ->assertJsonMissingPath('owner_phone')->assertJsonMissingPath('owner_client')
+            ->assertJsonMissingPath('open_moderation_cases');
+        $this->getJson($url.'/duplicate-candidates')->assertForbidden();
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 2, 'sale_user_id' => $owner->id]))->assertForbidden();
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 2, 'sale_user_id' => $seller->id]))->assertOk();
+        $this->getJson($url)->assertOk()->assertJsonPath('moderation_version', 3)
+            ->assertJsonPath('deal_status', 'sold')->assertJsonPath('sale_user_id', $seller->id)
+            ->assertJsonPath('capabilities.can_edit', false)->assertJsonPath('buyer_client.id', $buyer->id);
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 2]))->assertConflict();
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 3, 'sale_user_id' => $seller->id]))->assertOk();
+        Sanctum::actingAs($stranger);
+        $this->getJson($url)->assertNotFound();
+        Sanctum::actingAs($owner);
+        $this->getJson($url)->assertOk();
+    }
+
+    public function test_deal_participation_does_not_grant_access_to_drafts_or_override_revoked_permissions(): void
+    {
+        [$owner, $property] = $this->workflowFixture();
+        $role = Role::create(['name' => 'Agent', 'slug' => 'agent']);
+        $seller = $this->makeUser($role, $owner->branch_id, 'seller');
+        $property->forceFill(['sale_user_id' => $seller->id, 'publication_status' => 'draft', 'deal_status' => 'available'])->saveQuietly();
+        Sanctum::actingAs($seller);
+        $this->getJson('/api/properties/'.$property->id)->assertNotFound();
+        $property->forceFill(['publication_status' => 'archived', 'deal_status' => 'sold', 'moderation_status' => 'sold'])->saveQuietly();
+        Schema::table('roles', fn (Blueprint $table) => $table->json('permissions')->nullable());
+        $role->forceFill(['permissions' => []])->save();
+        Sanctum::actingAs($seller->fresh());
+        $this->getJson('/api/properties/'.$property->id)->assertNotFound();
+    }
+
     public function test_agent_can_assign_deposit_sale_and_shared_agent_to_same_branch_user(): void
     {
         $branchA = Branch::create(['name' => 'Branch A']);

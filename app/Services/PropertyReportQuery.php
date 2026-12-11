@@ -27,11 +27,22 @@ class PropertyReportQuery
     public function ownerExpression(): string
     {
         return "CASE WHEN properties.moderation_status IN ('sold','rented','sold_by_owner') THEN "
-            .$this->salesAttributionService->primarySellerExpression().' ELSE '.$this->propertyAuthorExpression().' END';
+            .$this->salesAttributionService->primarySellerExpression()." WHEN properties.moderation_status = 'deposit' THEN "
+            .$this->depositOwnerExpression().' ELSE '.$this->propertyAuthorExpression().' END';
+    }
+
+    public function depositOwnerExpression(): string
+    {
+        return Schema::hasColumn('properties', 'deposit_user_id')
+            ? 'COALESCE(NULLIF(properties.deposit_user_id, 0), '.$this->propertyAuthorExpression().')'
+            : $this->propertyAuthorExpression();
     }
 
     public function ownerId(object $property): int
     {
+        if ($property->moderation_status === 'deposit' && (int) ($property->deposit_user_id ?? 0) > 0) {
+            return (int) $property->deposit_user_id;
+        }
         return in_array($property->moderation_status, self::CLOSED, true)
             ? $this->salesAttributionService->primarySellerId($property)
             : ((int) $property->created_by > 0 ? (int) $property->created_by : (int) $property->agent_id);
@@ -52,7 +63,7 @@ class PropertyReportQuery
             $query->where(fn ($q) => $q->whereNull('income_participant.agent_id')->orWhereIn('income_participant.agent_id',
                 User::query()->tap(fn ($users) => \App\Support\BranchVisibility::records($users))->select('id')));
         }
-        [$query] = $this->applyCommonFilters($scoped, $query, currentEmployeeScope: true, ownerOverride: $incomeOwner);
+        [$query] = $this->applyCommonFilters($scoped, $query, currentEmployeeScope: true, ownerOverride: $incomeOwner ?? $this->ownerExpression());
         $request->validate(['include_inactive' => 'nullable|boolean',
             'date_from' => 'nullable|date_format:Y-m-d', 'date_to' => 'nullable|date_format:Y-m-d|after_or_equal:date_from',
             'sold_at_from' => 'nullable|date_format:Y-m-d', 'sold_at_to' => 'nullable|date_format:Y-m-d|after_or_equal:sold_at_from',
@@ -89,7 +100,7 @@ class PropertyReportQuery
         // Reports need no descriptions, contacts or other large property fields.
         $columns = array_values(array_intersect([
             'id', 'moderation_status', 'contract_type_id', 'offer_type', 'rooms', 'price', 'total_area',
-            'created_by', 'agent_id', 'sale_user_id', 'sale_agent_id', 'created_at', 'sold_at', 'deposit_received_at',
+            'created_by', 'agent_id', 'sale_user_id', 'sale_agent_id', 'deposit_user_id', 'created_at', 'sold_at', 'deposit_received_at',
             ...($includeIncome ? ['company_commission_amount', 'company_commission_currency', 'deal_fx_rate'] : []),
         ], Schema::getColumnListing('properties')));
         return $this->inventory($request)->get($columns);

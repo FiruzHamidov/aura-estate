@@ -2839,6 +2839,24 @@ class PropertyController extends Controller
         return $changed;
     }
 
+    /** Only transaction fields: never expose owner contacts or moderation internals to a colleague. */
+    private function dealReadPayload(Property $property): array
+    {
+        $payload = $property->only(array_diff($this->dealProtectedFieldExceptions(), ['agents']));
+        $payload['moderation_version'] = (int) $property->moderation_version;
+        $payload['sale_commission_policy'] = $property->sale_commission_policy;
+        $payload['sale_commission_participants'] = $property->sale_commission_participants;
+        $buyer = $property->buyerClient;
+        $payload['buyer_client'] = $buyer?->only(['id', 'full_name', 'phone']);
+        $payload['buyer_client_unavailable'] = $property->buyer_client_id !== null && $buyer === null;
+        $payload['sale_agents'] = Schema::hasTable('property_agent_sales')
+            ? $property->saleAgents()->get()->map(fn ($agent) => [
+                'id' => (int) $agent->id, 'name' => $agent->name,
+                'pivot' => $agent->pivot->only(['role', 'agent_commission_amount', 'agent_commission_currency', 'agent_paid_at']),
+            ])->values()->all() : [];
+        return $payload;
+    }
+
     private function serializePublicPropertyView(Property $property): array
     {
         $payload = $this->addPublicBranchIds($property, $this->publicProperties->present($property));
@@ -2859,7 +2877,10 @@ class PropertyController extends Controller
         }
 
         $internal = $this->canViewInternalPropertyDetails($authUser, $property, $request);
-        $this->moderation->publicOrFail($property, $internal ? $authUser : null);
+        $participatingDeal = $authUser && $this->moderationAccess->canViewParticipatingDeal($authUser, $property);
+        if (! $participatingDeal) {
+            $this->moderation->publicOrFail($property, $internal ? $authUser : null);
+        }
 
         if (! $internal) {
             if (Schema::hasTable('reels')) {
@@ -2878,7 +2899,7 @@ class PropertyController extends Controller
                 $payload['capabilities'] = $capabilities;
                 $payload['listing_date_refresh'] = $refreshState;
                 if ($canManageDeal) {
-                    $payload['moderation_version'] = (int) $property->moderation_version;
+                    $payload = array_merge($payload, $this->dealReadPayload($property));
                 }
             }
 
