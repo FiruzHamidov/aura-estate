@@ -1147,7 +1147,20 @@ class PropertyController extends Controller
     {
         if (! $user) return $query->publicSearchable();
         if ($user->usesAssignedGroupScope()) {
-            app(\App\Support\RopGroupAccess::class)->scope($query, $user, 'properties.branch_group_id', 'properties.branch_id');
+            $access = app(\App\Support\RopGroupAccess::class);
+            $reportDeposit = $request->isMethod('GET') && $this->isGeneralReportRequest($request)
+                && in_array($request->route()?->getActionName(), [self::class.'@index', self::class.'@count', self::class.'@myProperties'], true)
+                && Schema::hasColumn('properties', 'deposit_user_id');
+            $query->where(function (Builder $scope) use ($access, $user, $reportDeposit) {
+                $scope->where(fn (Builder $own) => $access->scope($own, $user, 'properties.branch_group_id', 'properties.branch_id'));
+                if ($reportDeposit) {
+                    // A received deposit belongs in the supervisor's report even
+                    // when the listing belongs to another group or branch.
+                    // This read-only exception never applies to detail/mutation routes.
+                    $scope->orWhere(fn (Builder $deposit) => $deposit->where('properties.moderation_status', 'deposit')
+                        ->whereIn('properties.deposit_user_id', $access->scope(User::query(), $user, 'users.branch_group_id', 'users.branch_id')->select('users.id')));
+                }
+            });
         }
         if ($user->hasPermission('properties.list.scope.all')) return $query;
         if ($user->hasPermission('properties.list.scope.public')) return $query->publicSearchable();
