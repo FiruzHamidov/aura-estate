@@ -3,6 +3,8 @@
 return [
     'control_kind' => 'security_property_closure',
     'trigger_statuses' => ['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted'],
+    // Report/card visibility does not create a closure-control case.
+    'report_statuses' => ['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted', 'denied'],
     'successful_closing_statuses' => ['sold', 'sold_by_owner', 'rented'],
     'sla_hours' => [
         'claim' => 24,

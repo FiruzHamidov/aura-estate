@@ -401,29 +401,34 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $sb = User::create(['name' => 'SB', 'phone' => '900000099', 'role_id' => $role->id, 'status' => 'active']);
         $type = PropertyType::create(['name' => 'Apartment']);
         $status = PropertyStatus::create(['name' => 'Available']);
-        foreach (['approved', 'pending', 'draft', 'deposit', 'sold', 'sold_by_owner', 'rented', 'deleted'] as $stage) {
+        foreach (['approved', 'pending', 'draft', 'deposit', 'sold', 'sold_by_owner', 'rented', 'deleted', 'denied'] as $stage) {
             Property::create(['title' => $stage, 'type_id' => $type->id, 'status_id' => $status->id,
                 'price' => 100, 'currency' => 'TJS', 'created_by' => $sb->id, 'moderation_status' => $stage, 'branch_id' => 2]);
         }
         Sanctum::actingAs($sb);
-        $response = $this->getJson('/api/my-properties?per_page=2')->assertOk()->assertJsonPath('total', 5)->assertJsonCount(2, 'data');
-        $this->assertEquals(500, $response->json('security_summary.by_currency.0.sum_price'));
-        $this->assertEquals(5, collect($response->json('security_summary.by_status'))->sum('total'));
+        $response = $this->getJson('/api/my-properties?per_page=2')->assertOk()->assertJsonPath('total', 6)->assertJsonCount(2, 'data');
+        $this->assertEquals(600, $response->json('security_summary.by_currency.0.sum_price'));
+        $this->assertEquals(6, collect($response->json('security_summary.by_status'))->sum('total'));
         $this->getJson('/api/my-properties?moderation_status=approved')->assertOk()->assertJsonPath('total', 0);
         $this->getJson('/api/my-properties?moderation_status=approved,sold_by_owner')->assertOk()->assertJsonPath('total', 1)
             ->assertJsonPath('data.0.moderation_status', 'sold_by_owner');
         $this->getJson('/api/my-properties?moderation_status=sold_by_owner')->assertOk()->assertJsonPath('total', 1)
             ->assertJsonCount(1, 'security_summary.by_status');
         $this->getJson('/api/my-properties?branch_id=3')->assertOk()->assertJsonPath('total', 0);
+        $this->getJson('/api/my-properties?moderation_status=sold_by_owner,denied')->assertOk()->assertJsonPath('total', 2)
+            ->assertJsonFragment(['moderation_status' => 'denied']);
+        $this->getJson('/api/my-properties?moderation_status=denied')->assertOk()->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.moderation_status', 'denied');
+        $this->assertNotContains('denied', config('security-property-control.trigger_statuses'));
         $ids = [];
         for ($page = 1; $page <= 3; $page++) {
             $rows = $this->getJson('/api/my-properties?per_page=2&page='.$page)->assertOk()->json('data');
             foreach ($rows as $row) {
-                $this->assertContains($row['moderation_status'], ['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted']);
+                $this->assertContains($row['moderation_status'], ['deposit', 'sold', 'sold_by_owner', 'rented', 'deleted', 'denied']);
                 $ids[] = $row['id'];
             }
         }
-        $this->assertCount(5, array_unique($ids));
+        $this->assertCount(6, array_unique($ids));
     }
 
     public function test_my_properties_filters_by_branch_id_and_excludes_other_branches(): void
@@ -620,6 +625,9 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
             Sanctum::actingAs($users[$slug]);
             $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()
                 ->assertJsonPath('data.0.report_seller.name', 'agent')
+                ->assertJsonPath('data.0.report_commission.percent', 2)
+                ->assertJsonPath('data.0.report_commission.expected_amount', 2)
+                ->assertJsonPath('data.0.report_commission.received_amount', null)
                 ->assertJsonPath('data.0.report_rop.0.name', 'rop')
                 ->assertJsonPath('data.0.report_rop.0.amount', 250)
                 ->assertJsonPath('data.0.report_mop.0.amount', null)
@@ -632,13 +640,13 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         Sanctum::actingAs($users['superadmin']->fresh());
         $users['accountant']->forceFill(['role_id' => $custom->id])->save();
         Sanctum::actingAs($users['accountant']->fresh());
-        $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()->assertJsonCount(1, 'data')->assertJsonMissingPath('data.0.report_rop');
+        $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()->assertJsonCount(1, 'data')->assertJsonMissingPath('data.0.report_rop')->assertJsonMissingPath('data.0.report_commission');
         $custom->forceFill(['permissions' => ['properties.list.internal', 'properties.list.scope.all', 'properties.reports.economics']])->save();
         Sanctum::actingAs($users['accountant']->fresh());
         $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()->assertJsonPath('data.0.report_rop.0.amount', 250);
         $custom->forceFill(['permissions' => ['properties.list.internal', 'properties.list.scope.all']])->save();
         Sanctum::actingAs($users['accountant']->fresh());
-        $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()->assertJsonCount(1, 'data')->assertJsonMissingPath('data.0.report_rop');
+        $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()->assertJsonCount(1, 'data')->assertJsonMissingPath('data.0.report_rop')->assertJsonMissingPath('data.0.report_commission');
         Sanctum::actingAs($users['superadmin']->fresh());
         $users['accountant']->forceFill(['role_id' => Role::where('slug', 'accountant')->value('id')])->save();
         Sanctum::actingAs($users['accountant']->fresh());
@@ -648,7 +656,7 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         Sanctum::actingAs($users['agent']);
         $property->updateQuietly(['created_by' => $users['agent']->id]);
         $this->getJson('/api/my-properties?moderation_status=sold')->assertOk()
-            ->assertJsonMissingPath('data.0.report_rop');
+            ->assertJsonMissingPath('data.0.report_rop')->assertJsonMissingPath('data.0.report_commission');
     }
 
     public function test_publication_metadata_and_totals_explain_hidden_active_records_without_changing_them(): void
@@ -726,6 +734,23 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $role->forceFill(['permissions' => ['properties.list.internal', 'properties.list.scope.all', 'properties.edit']])->save();
         Sanctum::actingAs($actor->fresh());
         return [$actor, $author, $property];
+    }
+
+    public function test_internal_report_identifies_the_actual_deposit_receiver_without_financial_permission(): void
+    {
+        [$actor, $author, $property] = $this->consistencyFixture();
+        Schema::table('properties', fn (Blueprint $table) => $table->unsignedBigInteger('deposit_user_id')->nullable());
+        $receiver = User::create(['name' => 'Inactive receiver from another group', 'phone' => '900999888',
+            'email' => 'receiver@example.test', 'role_id' => $author->role_id, 'branch_id' => 3,
+            'branch_group_id' => 30, 'status' => 'inactive']);
+        $property->forceFill(['deposit_user_id' => $receiver->id])->saveQuietly();
+        $response = $this->getJson('/api/my-properties')->assertOk();
+        $response->assertJsonPath('data.0.report_deposit_receiver', ['id' => $receiver->id, 'name' => $receiver->name])
+            ->assertJsonMissingPath('data.0.report_deposit_receiver.phone')
+            ->assertJsonMissingPath('data.0.deposit_user')
+            ->assertJsonMissingPath('data.0.report_rop')->assertJsonMissingPath('data.0.report_commission');
+        $property->forceFill(['deposit_user_id' => null])->saveQuietly();
+        $this->getJson('/api/my-properties')->assertOk()->assertJsonPath('data.0.report_deposit_receiver', null);
     }
 
     public function test_internal_list_exposes_the_same_safe_responsible_contact_as_catalog(): void

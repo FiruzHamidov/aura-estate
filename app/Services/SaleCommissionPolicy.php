@@ -43,8 +43,11 @@ final class SaleCommissionPolicy
         $seller = $attribution->primarySellerId($property);
         $owner = $attribution->listingAgentId($property);
         $manual = $this->manualParticipants($property);
-        $participants = array_map(fn ($row) => ['user_id' => (int) $row['agent_id'],
-            'amount' => isset($row['commission_amount']) ? (float) $row['commission_amount'] : null, 'currency' => 'TJS'], $manual);
+        // One employee may contribute on both sides; payroll must receive their combined amount once.
+        $participants = collect($manual)->groupBy('agent_id')->map(function ($rows, $id) {
+            $complete = $rows->every(fn ($row) => isset($row['commission_amount']) && $row['commission_amount'] !== '');
+            return ['user_id' => (int) $id, 'amount' => $complete ? round($rows->sum('commission_amount'), 2) : null, 'currency' => 'TJS'];
+        })->values()->all();
         if ($manual === [] && $seller > 0) {
             $ownerAmount = $owner > 0 && $owner !== $seller ? $percent($pool, $rates['listing_share_percent']) : 0;
             $participants[] = ['user_id' => $seller, 'amount' => $pool === null ? null : round($pool - $ownerAmount, 2), 'currency' => 'TJS'];
@@ -92,6 +95,30 @@ final class SaleCommissionPolicy
         }
         if ($sum !== $expected) {
             throw ValidationException::withMessages(['agents' => 'Сумма вознаграждений участников должна составлять '.number_format($expected / 100, 2, '.', '').' TJS.']);
+        }
+        if (collect($manual)->contains(fn ($row) => isset($row['team']))) {
+            $rates = $this->rates($property);
+            $listingPool = (int) round($expected * (float) ($rates['listing_share_percent'] ?? 50) / 100, 0, PHP_ROUND_HALF_UP);
+            $pools = ['sale' => $expected - $listingPool, 'listing' => $listingPool];
+            $seller = app(SalesAttributionService::class)->primarySellerId($property);
+            $owner = app(SalesAttributionService::class)->listingAgentId($property);
+            $seen = [];
+            foreach ($manual as $index => $row) {
+                $team = $row['team'] ?? null;
+                $key = $row['agent_id'].':'.$team;
+                if (! isset($pools[$team]) || isset($seen[$key])) {
+                    throw ValidationException::withMessages(["agents.$index.team" => 'Укажите сторону сделки без повторения сотрудника внутри одной стороны.']);
+                }
+                $seen[$key] = true;
+            }
+            foreach ($pools as $team => $pool) {
+                $members = array_filter($manual, fn ($row) => $row['team'] === $team);
+                $actual = array_sum(array_map(fn ($row) => (int) round((float) $row['commission_amount'] * 100), $members));
+                if ($members === [] || $actual !== $pool) throw ValidationException::withMessages(['agents' => 'Сумма стороны «'.($team === 'sale' ? 'Продажа' : 'Объект').'» должна составлять '.number_format($pool / 100, 2, '.', ' ').' TJS.']);
+            }
+            if (! isset($seen[$seller.':sale']) || ($owner > 0 && ! isset($seen[$owner.':listing']))) {
+                throw ValidationException::withMessages(['agents' => 'Укажите продавца в стороне продажи и агента объекта в стороне объекта.']);
+            }
         }
     }
 
