@@ -208,7 +208,7 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
             ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $sold);
     }
 
-    public function test_accountant_and_admin_filter_deposits_by_receiver_group(): void
+    public function test_accountant_admin_and_rop_filter_deposits_by_receiver_group(): void
     {
         Schema::table('properties', function (Blueprint $t) {
             $t->unsignedBigInteger('deposit_user_id')->nullable();
@@ -228,9 +228,11 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $first = $make($owner->id);
         $second = $make($owner->id);
         $foreign = $make($other->id);
-        foreach (['admin', 'accountant'] as $slug) {
+        (require database_path('migrations/2026_09_08_120000_create_rop_group_access.php'))->up();
+        foreach (['admin', 'accountant', 'rop'] as $slug) {
             $role = Role::create(['name' => $slug, 'slug' => $slug]);
             $actor = User::create(['name' => $slug, 'phone' => 'report-'.$slug, 'role_id' => $role->id, 'branch_id' => 2]);
+            if ($slug === 'rop') $actor->supervisedGroups()->attach([20, 21]);
             Sanctum::actingAs($actor);
             foreach ([20 => [$first, $second], 21 => [$foreign]] as $group => $expected) {
                 $filter = '?report_context=1&moderation_status=deposit&branch_id=2&branch_group_id='.$group;
@@ -244,6 +246,13 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
                 ->assertOk()->assertJsonPath('total', 3);
             $this->getJson('/api/my-properties?report_context=1&moderation_status=deposit&report_employee_id='.$other->id)
                 ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $foreign);
+            if ($slug === 'rop') {
+                $actor->supervisedGroups()->detach(21);
+                $this->getJson('/api/my-properties?report_context=1&moderation_status=deposit&branch_id=2&branch_group_id=20')
+                    ->assertOk()->assertJsonPath('total', 2);
+                $this->getJson('/api/my-properties?report_context=1&moderation_status=deposit&branch_id=2&branch_group_id=21')
+                    ->assertForbidden();
+            }
         }
     }
 
