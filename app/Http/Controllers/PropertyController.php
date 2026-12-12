@@ -1874,14 +1874,12 @@ class PropertyController extends Controller
         }
 
         // Report drilldowns follow the same attribution as the report totals:
-        // creator for open inventory, primary seller for closed inventory.
+        // deposit receiver for deposits, primary seller for closed inventory, otherwise creator.
         $reportEmployeeIds = array_values(array_filter(array_map('intval', $toArray($request->input('report_employee_id'))), fn ($id) => $id > 0));
         $reportContext = $request->boolean('report_context') || $reportEmployeeIds !== [];
         $reportOwnerExpression = null;
         if ($reportContext) {
-            $seller = app(\App\Services\SalesAttributionService::class)->primarySellerExpression();
-            $creator = 'COALESCE(NULLIF(properties.created_by, 0), NULLIF(properties.agent_id, 0))';
-            $reportOwnerExpression = "CASE WHEN properties.moderation_status IN ('sold', 'rented', 'sold_by_owner') THEN {$seller} ELSE {$creator} END";
+            $reportOwnerExpression = app(\App\Services\PropertyReportQuery::class)->ownerExpression();
             if ($reportEmployeeIds !== []) {
                 $query->whereIn(DB::raw($reportOwnerExpression), $reportEmployeeIds);
             }
@@ -1920,7 +1918,12 @@ class PropertyController extends Controller
             ));
 
             if (! empty($branchGroupIds)) {
-                $this->applyBranchGroupFilter($query, $branchGroupIds);
+                if ($reportContext) {
+                    $group = app(\App\Services\DealOrganization::class)->expression('branch_group_id', $reportOwnerExpression);
+                    $query->whereIn(DB::raw($group), $branchGroupIds);
+                } else {
+                    $this->applyBranchGroupFilter($query, $branchGroupIds);
+                }
             }
         }
 
