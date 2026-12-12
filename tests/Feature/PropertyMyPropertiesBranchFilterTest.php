@@ -440,6 +440,21 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $this->assertSame([$actor->id], array_column($report->json('security_summary.agents'), 'id'));
     }
 
+    public function test_lawyer_lists_only_deposits_even_with_forged_status_filters(): void
+    {
+        $role = Role::create(['name'=>'Юрист','slug'=>'lawyer']);
+        $actor = User::create(['name'=>'Lawyer','phone'=>'legal-test','role_id'=>$role->id,'status'=>'active']);
+        $type = PropertyType::create(['name'=>'Apartment']);
+        $status = PropertyStatus::create(['name'=>'Available']);
+        foreach (['deposit','sold','approved','pending'] as $stage) {
+            Property::create(['title'=>$stage,'type_id'=>$type->id,'status_id'=>$status->id,'price'=>100,'currency'=>'TJS','created_by'=>$actor->id,'moderation_status'=>$stage,'branch_id'=>2]);
+        }
+        Sanctum::actingAs($actor);
+        $this->getJson('/api/my-properties?report_context=1')->assertOk()->assertJsonPath('total',1)->assertJsonPath('data.0.moderation_status','deposit');
+        $this->getJson('/api/my-properties?report_context=1&moderation_status=sold')->assertOk()->assertJsonPath('total',0);
+        $this->getJson('/api/properties/count?moderation_status=deposit,sold')->assertOk()->assertJsonPath('count',1);
+    }
+
     public function test_security_report_only_returns_control_stages_and_scoped_totals(): void
     {
         $role = Role::create(['name' => 'СБ', 'slug' => 'security']);

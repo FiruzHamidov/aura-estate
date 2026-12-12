@@ -989,6 +989,12 @@ class PropertyController extends Controller
             app(\App\Services\PropertyReportStaff::class)->attach($result->getCollection());
         }
 
+        if ($request->user()?->hasPermission('property_legal.view') && Schema::hasTable('property_legal_cases')) {
+            $legalCases = DB::table('property_legal_cases')->leftJoin('users', 'users.id', '=', 'property_legal_cases.lawyer_id')
+                ->whereIn('property_id', $result->getCollection()->pluck('id'))
+                ->select('property_id', 'stage', 'notary_at', 'users.name as lawyer_name')->get()->keyBy('property_id');
+            foreach ($result->getCollection() as $property) $property->setAttribute('legal_case', $legalCases->get($property->id));
+        }
         $result->getCollection()->load(['agent', 'depositUser:id,name']);
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
         $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
@@ -1146,6 +1152,7 @@ class PropertyController extends Controller
     private function scopePropertyList(Builder $query, ?User $user, Request $request): Builder
     {
         if (! $user) return $query->publicSearchable();
+        if ($user->hasPermission('properties.list.deposit_only')) $query->where('properties.moderation_status', 'deposit');
         if ($user->usesAssignedGroupScope()) {
             $access = app(\App\Support\RopGroupAccess::class);
             $reportDeposit = $request->isMethod('GET') && $this->isGeneralReportRequest($request)

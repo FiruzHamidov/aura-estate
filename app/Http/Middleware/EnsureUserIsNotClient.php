@@ -24,6 +24,11 @@ class EnsureUserIsNotClient
             return $next($request);
         }
 
+        if (in_array($action, [\App\Http\Controllers\PropertyLegalController::class.'@show', \App\Http\Controllers\PropertyLegalController::class.'@update'], true)) {
+            abort_unless($user?->hasPermission('property_legal.view'), 403, 'FORBIDDEN_ACTION');
+            return $next($request);
+        }
+
         // Only audited property actions may replace the legacy role gate.
         // Controllers/services still enforce the operation, record scope and fresh write checks.
         foreach ($this->propertyActionGrants($action) as $permission) {
