@@ -29,6 +29,16 @@ class EnsureUserIsNotClient
             return $next($request);
         }
 
+        if (in_array($action, [\App\Http\Controllers\CancelledDepositRefundController::class.'@show', \App\Http\Controllers\CancelledDepositRefundController::class.'@store'], true)) {
+            abort_unless($user?->hasPermission('property_reports.cancelled_deposits.view'), 403, 'FORBIDDEN_ACTION');
+            return $next($request);
+        }
+
+        if (in_array($action, [\App\Http\Controllers\PropertyDepositCustodyController::class.'@show', \App\Http\Controllers\PropertyDepositCustodyController::class.'@store'], true)) {
+            abort_unless($user?->hasPermission('properties.deposit.custody'), 403, 'FORBIDDEN_ACTION');
+            return $next($request);
+        }
+
         // Only audited property actions may replace the legacy role gate.
         // Controllers/services still enforce the operation, record scope and fresh write checks.
         foreach ($this->propertyActionGrants($action) as $permission) {

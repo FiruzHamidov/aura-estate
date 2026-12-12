@@ -30,7 +30,11 @@ final class CancelledDepositRecorder
         ];
         $ropIds = $organization->leadersAt($scope['branch_group_id'], $received);
         $rops = User::query()->whereIn('id', $ropIds)->get(['id', 'name'])->toArray();
+        $custody = Schema::hasTable('property_deposit_custody') ? DB::table('property_deposit_custody')->where('property_id', $log->property_id)->first() : null;
         $snapshot = [
+            'allocations' => $custody ? ($custody->currency === ($before['deposit_currency'] ?? null) ? json_decode($custody->allocations, true) : []) : null,
+            'custody_comment' => $custody->comment ?? null,
+            'money_holder' => $before['money_holder'] ?? null,
             'amount' => $before['deposit_amount'] ?? null, 'currency' => $before['deposit_currency'] ?? null,
             'received_at' => !empty($before['deposit_received_at']) ? $received->setTimezone('Asia/Dushanbe')->toIso8601String() : null,
             'employee_id' => $before['deposit_user_id'] ?? null, 'employee_name' => $user?->name,

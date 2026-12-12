@@ -995,6 +995,12 @@ class PropertyController extends Controller
                 ->select('property_id', 'stage', 'notary_at', 'users.name as lawyer_name')->get()->keyBy('property_id');
             foreach ($result->getCollection() as $property) $property->setAttribute('legal_case', $legalCases->get($property->id));
         }
+        if ($request->user()?->hasPermission('properties.reports.economics') && Schema::hasTable('property_deposit_custody')) {
+            $custody = DB::table('property_deposit_custody')->whereIn('property_id', $result->getCollection()->pluck('id'))->get()->keyBy('property_id');
+            foreach ($result->getCollection() as $property) if (($record = $custody->get($property->id)) && $record->currency === $property->deposit_currency) {
+                $property->setAttribute('deposit_custody', ['allocations'=>json_decode($record->allocations,true),'comment'=>$record->comment]);
+            }
+        }
         $result->getCollection()->load(['agent', 'depositUser:id,name']);
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
         $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
