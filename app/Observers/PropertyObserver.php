@@ -152,6 +152,7 @@ class PropertyObserver
             }
 
             app(\App\Services\CancelledDepositRecorder::class)->record($propertyLog, $original);
+            app(\App\Services\DepositCustody::class)->archive($property, $original);
             $this->recordChangedHistory($property, $changes);
             if (array_intersect(array_keys($changes), \App\Services\Kpi\ResultFactService::CLOSING_FIELDS)) {
                 app(\App\Services\Kpi\ResultFactService::class)->record($property, 'property-log-'.$propertyLog->id, $this->currentUserId());

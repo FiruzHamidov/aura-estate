@@ -180,4 +180,16 @@ class CancelledDepositReportTest extends \Tests\TestCase
         $this->getJson(self::REPORT)->assertOk()->assertJsonPath('totals.cancellations',3);
         $this->getJson('/api/reports/properties/cancelled-deposits?date_from=2026-12-31&date_to=2026-12-01')->assertUnprocessable();
     }
+    public function test_security_can_read_cancelled_deposits_and_revocation_is_enforced(): void
+    {
+        $this->seedCancellations();
+        DB::table('roles')->insert(['id'=>9,'slug'=>'security','name'=>'СБ']);
+        DB::table('users')->where('id',101)->update(['role_id'=>9]);
+        Sanctum::actingAs(User::findOrFail(101));
+        $this->getJson(self::REPORT)->assertOk()->assertJsonPath('totals.cancellations',3);
+        DB::table('roles')->where('id',9)->update(['permissions'=>json_encode(['property_reports.scope.all'])]);
+        Sanctum::actingAs(User::findOrFail(101));
+        $this->getJson(self::REPORT)->assertForbidden();
+    }
+
 }

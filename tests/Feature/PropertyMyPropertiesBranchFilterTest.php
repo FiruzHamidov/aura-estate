@@ -208,6 +208,54 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
             ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $sold);
     }
 
+    public function test_accountant_admin_and_rop_filter_deposits_by_receiver_group(): void
+    {
+        Schema::table('properties', function (Blueprint $t) {
+            $t->unsignedBigInteger('deposit_user_id')->nullable();
+            $t->timestamp('deposit_received_at')->nullable();
+            $t->timestamp('sold_at')->nullable();
+        });
+        $agentRole = Role::create(['name' => 'Agent', 'slug' => 'agent']);
+        $owner = User::create(['name' => 'Owner', 'phone' => 'owner-group', 'role_id' => $agentRole->id, 'branch_id' => 2, 'branch_group_id' => 20]);
+        $other = User::create(['name' => 'Other receiver', 'phone' => 'other-group', 'role_id' => $agentRole->id, 'branch_id' => 2, 'branch_group_id' => 21]);
+        $type = PropertyType::create(['name' => 'Apartment']);
+        $status = PropertyStatus::create(['name' => 'Active']);
+        $make = fn ($receiver) => \Illuminate\Support\Facades\DB::table('properties')->insertGetId([
+            'title' => 'Deposit', 'type_id' => $type->id, 'status_id' => $status->id, 'price' => 100,
+            'created_by' => $owner->id, 'agent_id' => $owner->id, 'branch_id' => 2, 'branch_group_id' => 20,
+            'moderation_status' => 'deposit', 'deposit_user_id' => $receiver, 'deposit_received_at' => '2026-12-10',
+        ]);
+        $first = $make($owner->id);
+        $second = $make($owner->id);
+        $foreign = $make($other->id);
+        (require database_path('migrations/2026_09_08_120000_create_rop_group_access.php'))->up();
+        foreach (['admin', 'accountant', 'rop'] as $slug) {
+            $role = Role::create(['name' => $slug, 'slug' => $slug]);
+            $actor = User::create(['name' => $slug, 'phone' => 'report-'.$slug, 'role_id' => $role->id, 'branch_id' => 2]);
+            if ($slug === 'rop') $actor->supervisedGroups()->attach([20, 21]);
+            Sanctum::actingAs($actor);
+            foreach ([20 => [$first, $second], 21 => [$foreign]] as $group => $expected) {
+                $filter = '?report_context=1&moderation_status=deposit&branch_id=2&branch_group_id='.$group;
+                foreach (['/api/my-properties', '/api/properties'] as $url) {
+                    $response = $this->getJson($url.$filter)->assertOk();
+                    $this->assertEqualsCanonicalizing($expected, array_column($response->json('data'), 'id'), $slug.' '.$url);
+                }
+                $this->getJson('/api/properties/count'.$filter)->assertOk()->assertJsonPath('count', count($expected));
+            }
+            $this->getJson('/api/my-properties?moderation_status=deposit&branch_id=2&branch_group_id=20')
+                ->assertOk()->assertJsonPath('total', 3);
+            $this->getJson('/api/my-properties?report_context=1&moderation_status=deposit&report_employee_id='.$other->id)
+                ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $foreign);
+            if ($slug === 'rop') {
+                $actor->supervisedGroups()->detach(21);
+                $this->getJson('/api/my-properties?report_context=1&moderation_status=deposit&branch_id=2&branch_group_id=20')
+                    ->assertOk()->assertJsonPath('total', 2);
+                $this->getJson('/api/my-properties?report_context=1&moderation_status=deposit&branch_id=2&branch_group_id=21')
+                    ->assertForbidden();
+            }
+        }
+    }
+
     public function test_rop_and_custom_rop_plus_report_can_read_foreign_group_deposits_only(): void
     {
         (require database_path('migrations/2026_10_10_000000_add_role_permissions.php'))->up();
@@ -438,6 +486,21 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $grant(['properties.list.scope.own', 'properties.list.closed_only']);
         $report = $this->getJson('/api/my-properties')->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $own->id);
         $this->assertSame([$actor->id], array_column($report->json('security_summary.agents'), 'id'));
+    }
+
+    public function test_lawyer_lists_only_deposits_even_with_forged_status_filters(): void
+    {
+        $role = Role::create(['name'=>'Юрист','slug'=>'lawyer']);
+        $actor = User::create(['name'=>'Lawyer','phone'=>'legal-test','role_id'=>$role->id,'status'=>'active']);
+        $type = PropertyType::create(['name'=>'Apartment']);
+        $status = PropertyStatus::create(['name'=>'Available']);
+        foreach (['deposit','sold','approved','pending'] as $stage) {
+            Property::create(['title'=>$stage,'type_id'=>$type->id,'status_id'=>$status->id,'price'=>100,'currency'=>'TJS','created_by'=>$actor->id,'moderation_status'=>$stage,'branch_id'=>2]);
+        }
+        Sanctum::actingAs($actor);
+        $this->getJson('/api/my-properties?report_context=1')->assertOk()->assertJsonPath('total',1)->assertJsonPath('data.0.moderation_status','deposit');
+        $this->getJson('/api/my-properties?report_context=1&moderation_status=sold')->assertOk()->assertJsonPath('total',0);
+        $this->getJson('/api/properties/count?moderation_status=deposit,sold')->assertOk()->assertJsonPath('count',1);
     }
 
     public function test_security_report_only_returns_control_stages_and_scoped_totals(): void

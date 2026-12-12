@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 
 final class CancelledDepositReport
 {
-    public function build(User $actor, array $filters): array
+    public function accessibleQuery(User $actor): \Illuminate\Database\Query\Builder
     {
         abort_unless($actor->hasPermission('property_reports.cancelled_deposits.view')
             && collect(['all', 'branch', 'group'])->contains(fn ($s) => $actor->hasPermission('property_reports.scope.'.$s)), 403);
@@ -26,6 +26,12 @@ final class CancelledDepositReport
         } elseif ($actor->hasPermission('property_reports.scope.group')) {
             $query->where('branch_id', $actor->branch_id ?? 0)->where('branch_group_id', $actor->branch_group_id ?? 0);
         }
+        return $query;
+    }
+
+    public function build(User $actor, array $filters): array
+    {
+        $query = $this->accessibleQuery($actor);
         $from = Carbon::parse($filters['date_from'], 'Asia/Dushanbe')->startOfDay()->setTimezone(config('app.timezone'));
         $to = Carbon::parse($filters['date_to'], 'Asia/Dushanbe')->endOfDay()->setTimezone(config('app.timezone'));
         $facts = $query->whereBetween('cancelled_at', [$from, $to])->orderByDesc('cancelled_at')->orderByDesc('id')->get()
@@ -36,6 +42,7 @@ final class CancelledDepositReport
                     'cancelled_at' => Carbon::parse($row->cancelled_at)->timezone('Asia/Dushanbe')->toIso8601String(),
                 ]);
             });
+        $facts = app(CancelledDepositRefunds::class)->attach($facts);
         $options = ['rops' => $facts->pluck('rops')->flatten(1)->unique('id')->values(),
             'branches' => $facts->map(fn ($r) => ['id' => $r['branch_id'], 'name' => $r['branch_name']])->filter(fn ($r) => $r['id'])->unique('id')->values()];
         foreach (['branch_id', 'rop_id'] as $field) {

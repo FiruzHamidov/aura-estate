@@ -912,7 +912,7 @@ $permissions['external_requests.own.photos'] = ['group' => 'Кабинет вн�
 
 $propertyReportRoles = [...array_values(array_diff(array_column((require __DIR__.'/roles.php')['system'], 'slug'), ['client', 'external_agent', 'accountant', 'marketing'])), 'owner'];
 $permissions['property_reports.view'] = ['group' => 'Общие отчёты по недвижимости', 'name' => 'Чтение общих и агентских отчётов', 'description' => 'Разрешает API сводок по объектам, показателям агентов, договорам, клиентам, показам, заработку, отсутствующим контактам и сравнению месяцев. Нужна отдельная область данных. Страницы сайта и кадровый справочник настраиваются отдельно. Сохраняет прежний доступ внутренних ролей, кроме маркетинга и бухгалтерии.', 'roles' => $propertyReportRoles];
-$permissions['property_reports.cancelled_deposits.view'] = ['group' => 'Общие отчёты по недвижимости', 'name' => 'Отменённые залоги', 'description' => 'История отмен залогов, суммы и сводка по РОПам. Требуется область отчётов; не открывает другие общие отчёты.', 'roles' => ['accountant', 'admin', 'superadmin', 'branch_director', 'rop']];
+$permissions['property_reports.cancelled_deposits.view'] = ['group' => 'Общие отчёты по недвижимости', 'name' => 'Отменённые залоги', 'description' => 'История отмен залогов, суммы и сводка по РОПам. Требуется область отчётов; не открывает другие общие отчёты.', 'roles' => ['security', 'accountant', 'admin', 'superadmin', 'branch_director', 'rop']];
 $permissions['property_reports.scope.all'] = ['group' => 'Общие отчёты по недвижимости', 'name' => 'Общие отчёты всех филиалов', 'description' => 'Разрешает данные всех филиалов в общих и агентских отчётах. Для РОП сохраняется обязательная граница закреплённых групп. Нужно право чтения отчётов; не выдаёт редактирование записей.', 'roles' => array_values(array_diff([...$propertyReportRoles, 'accountant'], ['rop', 'branch_director', 'mop'])), 'exclusive_group' => 'property_reports.scope'];
 $permissions['property_reports.scope.branch'] = ['group' => 'Общие отчёты по недвижимости', 'name' => 'Общие отчёты своего филиала', 'description' => 'Ограничивает отчёты сотрудниками текущего филиала и созданными ими объектами по прежним правилам. Без филиала данных нет; чужие фильтры филиала, группы и агента запрещены. Для РОП остаётся обязательная граница закреплённых групп.', 'roles' => ['rop', 'branch_director'], 'exclusive_group' => 'property_reports.scope'];
 $permissions['property_reports.scope.group'] = ['group' => 'Общие отчёты по недвижимости', 'name' => 'Общие отчёты своей группы', 'description' => 'Ограничивает отчёты текущей группой. При отсутствии группы данных нет. Для старых объектов без группы сохраняется определение группы по агенту или автору. Нужно отдельное право чтения отчётов.', 'roles' => ['mop'], 'exclusive_group' => 'property_reports.scope'];
@@ -1182,4 +1182,18 @@ $permissions['integrations.bigu.connect'] = [
     'roles' => ['agent', 'mop', 'external_agent'],
 ];
 
+$permissions['properties.list.deposit_only'] = ['group' => 'Юридическое сопровождение', 'name' => 'Только залоги в списках', 'description' => 'Ограничивает все внутренние списки активными залогами.', 'roles' => ['lawyer']];
+$permissions['properties.deposit.view'] = ['group'=>'Юридическое сопровождение', 'name'=>'Открытие карточки залога', 'description'=>'Просмотр карточки объекта в залоге без редактирования и закрытия продажи.', 'roles'=>['lawyer']];
+$permissions['property_legal.view'] = ['group' => 'Юридическое сопровождение', 'name' => 'Просмотр сопровождения', 'description' => 'Этапы оформления доступных залогов и история действий.', 'roles' => ['lawyer', 'admin', 'superadmin', 'rop', 'branch_director', 'accountant', 'security']];
+$permissions['property_legal.manage'] = ['group' => 'Юридическое сопровождение', 'name' => 'Ведение сопровождения', 'description' => 'Взять залог в работу и вести документы и нотариальное оформление. Не разрешает менять деньги или закрывать продажу.', 'roles' => ['lawyer', 'admin', 'superadmin']];
+// A new system role must not inherit broad grants from generic staff defaults.
+$lawyerPermissions = ['properties.deposit.view', 'properties.list.internal', 'properties.list.scope.all', 'properties.list.deposit_only', 'properties.reports.site', 'property_legal.view', 'property_legal.manage', 'profile.details.site', 'profile.security.site'];
+foreach ($permissions as $key => &$definition) {
+    if (isset($definition['roles'])) $definition['roles'] = array_values(array_diff($definition['roles'], ['lawyer']));
+    if (in_array($key, $lawyerPermissions, true)) $definition['roles'][] = 'lawyer';
+}
+unset($definition);
+$permissions['property_reports.cancelled_deposits.refund'] = ['group'=>'Общие отчёты по недвижимости', 'name'=>'Возврат отменённого залога', 'description'=>'Регистрация возврата и места хранения остатка в доступных отменах с историей. Не меняет сделку или исходную сумму залога.', 'roles'=>['accountant','admin','superadmin'], 'sensitive'=>true];
+$permissions['properties.deposit.custody'] = ['group'=>'Недвижимость', 'name'=>'Учёт держателей залога', 'description'=>'Просмотр формы сделки и изменение только распределения залога по держателям и примечания. Не меняет сумму залога, статус или условия продажи.', 'roles'=>['accountant','admin','superadmin'], 'sensitive'=>true];
+$permissions['properties.closed.view']['roles'][] = 'accountant';
 return $permissions;

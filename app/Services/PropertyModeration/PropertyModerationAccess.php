@@ -24,6 +24,8 @@ final class PropertyModerationAccess
     {
         if ($user->usesAssignedGroupScope() && ! app(RopGroupAccess::class)->allows($user, $property)) return false;
 
+        if ($property->moderation_status === 'deposit' && ($user->hasPermission('properties.deposit.view') || $user->hasPermission('properties.deposit.custody'))) return true;
+
         return $user->hasPermission('properties.closed.view')
             && in_array($property->moderation_status, config('security-property-control.report_statuses', []), true);
     }

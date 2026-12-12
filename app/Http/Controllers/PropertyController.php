@@ -989,6 +989,18 @@ class PropertyController extends Controller
             app(\App\Services\PropertyReportStaff::class)->attach($result->getCollection());
         }
 
+        if ($request->user()?->hasPermission('property_legal.view') && Schema::hasTable('property_legal_cases')) {
+            $legalCases = DB::table('property_legal_cases')->leftJoin('users', 'users.id', '=', 'property_legal_cases.lawyer_id')
+                ->whereIn('property_id', $result->getCollection()->pluck('id'))
+                ->select('property_id', 'stage', 'notary_at', 'users.name as lawyer_name')->get()->keyBy('property_id');
+            foreach ($result->getCollection() as $property) $property->setAttribute('legal_case', $legalCases->get($property->id));
+        }
+        if ($request->user()?->hasPermission('properties.reports.economics') && Schema::hasTable('property_deposit_custody')) {
+            $custody = DB::table('property_deposit_custody')->whereIn('property_id', $result->getCollection()->pluck('id'))->get()->keyBy('property_id');
+            foreach ($result->getCollection() as $property) if (($record = $custody->get($property->id)) && $record->currency === $property->deposit_currency) {
+                $property->setAttribute('deposit_custody', ['allocations'=>json_decode($record->allocations,true),'comment'=>$record->comment]);
+            }
+        }
         $result->getCollection()->load(['agent', 'depositUser:id,name']);
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
         $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
@@ -1146,6 +1158,7 @@ class PropertyController extends Controller
     private function scopePropertyList(Builder $query, ?User $user, Request $request): Builder
     {
         if (! $user) return $query->publicSearchable();
+        if ($user->hasPermission('properties.list.deposit_only')) $query->where('properties.moderation_status', 'deposit');
         if ($user->usesAssignedGroupScope()) {
             $access = app(\App\Support\RopGroupAccess::class);
             $reportDeposit = $request->isMethod('GET') && $this->isGeneralReportRequest($request)
@@ -1861,14 +1874,12 @@ class PropertyController extends Controller
         }
 
         // Report drilldowns follow the same attribution as the report totals:
-        // creator for open inventory, primary seller for closed inventory.
+        // deposit receiver for deposits, primary seller for closed inventory, otherwise creator.
         $reportEmployeeIds = array_values(array_filter(array_map('intval', $toArray($request->input('report_employee_id'))), fn ($id) => $id > 0));
         $reportContext = $request->boolean('report_context') || $reportEmployeeIds !== [];
         $reportOwnerExpression = null;
         if ($reportContext) {
-            $seller = app(\App\Services\SalesAttributionService::class)->primarySellerExpression();
-            $creator = 'COALESCE(NULLIF(properties.created_by, 0), NULLIF(properties.agent_id, 0))';
-            $reportOwnerExpression = "CASE WHEN properties.moderation_status IN ('sold', 'rented', 'sold_by_owner') THEN {$seller} ELSE {$creator} END";
+            $reportOwnerExpression = app(\App\Services\PropertyReportQuery::class)->ownerExpression();
             if ($reportEmployeeIds !== []) {
                 $query->whereIn(DB::raw($reportOwnerExpression), $reportEmployeeIds);
             }
@@ -1907,7 +1918,12 @@ class PropertyController extends Controller
             ));
 
             if (! empty($branchGroupIds)) {
-                $this->applyBranchGroupFilter($query, $branchGroupIds);
+                if ($reportContext) {
+                    $group = app(\App\Services\DealOrganization::class)->expression('branch_group_id', $reportOwnerExpression);
+                    $query->whereIn(DB::raw($group), $branchGroupIds);
+                } else {
+                    $this->applyBranchGroupFilter($query, $branchGroupIds);
+                }
             }
         }
 

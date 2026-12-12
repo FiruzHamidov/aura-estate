@@ -719,7 +719,14 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::patch('/bookings/{id}', [BookingController::class, 'update']);
         Route::get('/bookings/agents-report', [BookingController::class, 'agentsReport']);
 
+        Route::get('/properties/{id}/deposit-custody', [\App\Http\Controllers\PropertyDepositCustodyController::class, 'show'])->whereNumber('id');
+        Route::post('/properties/{id}/deposit-custody', [\App\Http\Controllers\PropertyDepositCustodyController::class, 'store'])->whereNumber('id');
+        Route::get('/properties/{id}/legal', [\App\Http\Controllers\PropertyLegalController::class, 'show'])->whereNumber('id');
+        Route::patch('/properties/{id}/legal', [\App\Http\Controllers\PropertyLegalController::class, 'update'])->whereNumber('id');
+
         // Отчёты
+        Route::get('/reports/properties/cancelled-deposits/{id}/refunds', [\App\Http\Controllers\CancelledDepositRefundController::class, 'show'])->whereNumber('id');
+        Route::post('/reports/properties/cancelled-deposits/{id}/refunds', [\App\Http\Controllers\CancelledDepositRefundController::class, 'store'])->whereNumber('id');
         Route::get('/reports/properties/cancelled-deposits', [PropertyReportController::class, 'cancelledDeposits']);
         Route::get('/reports/properties/group-sales', [PropertyReportController::class, 'groupSales']);
         Route::get('/reports/properties/status-inventory', [PropertyReportController::class, 'statusInventory']);
