@@ -35,20 +35,24 @@ final class GroupSalesReport
         }
         abort_if(isset($filters['branch_id'], $filters['source_group_id']) && $groups[$filters['source_group_id']]->branch_id != $filters['branch_id'], 422, 'FILTER_SCOPE_MISMATCH');
         $attribution = app(SalesAttributionService::class);
+        $history = app(DealOrganization::class);
+        $sourceGroup = $history->expression('branch_group_id', $attribution->listingAgentExpression());
+        $sourceBranch = $history->expression('branch_id', $attribution->listingAgentExpression());
+        $sellerGroup = $history->expression('branch_group_id', $attribution->primarySellerExpression());
         $q = DB::table('properties')->leftJoin('users as listing_agent', 'listing_agent.id', '=', DB::raw($attribution->listingAgentExpression()))
             ->leftJoin('users as seller', 'seller.id', '=', DB::raw($attribution->primarySellerExpression()))
             ->where('properties.moderation_status', 'sold')
             ->whereBetween('properties.sold_at', [$filters['date_from'].' 00:00:00', $filters['date_to'].' 23:59:59']);
         BranchVisibility::records($q, 'properties');
-        // Record access and current employee attribution are separate restrictions.
+        // Record access remains separate from historical deal attribution.
         if ($assigned) app(RopGroupAccess::class)->scope($q, $actor, 'properties.branch_group_id', 'properties.branch_id');
         if ($branchScoped) $q->where('properties.branch_id', $actor->branch_id ?? 0);
-        if ($assigned || $actor->hasPermission('property_reports.scope.group')) $q->whereIn('listing_agent.branch_group_id', $groups->keys());
-        $q->where(fn ($b) => $b->whereIn('listing_agent.branch_id', $branches->keys())->when(!$branchScoped, fn ($b) => $b->orWhereNull('listing_agent.branch_id')));
-        if (isset($filters['branch_id'])) $q->where('listing_agent.branch_id', $filters['branch_id']);
-        if (isset($filters['source_group_id'])) $q->where('listing_agent.branch_group_id', $filters['source_group_id']);
-        $facts = (clone $q)->selectRaw('listing_agent.branch_group_id as source_id, seller.branch_group_id as seller_id, seller.id as employee_id, seller.name as employee_name, COUNT(*) as total')
-            ->groupBy('listing_agent.branch_group_id', 'seller.branch_group_id', 'seller.id', 'seller.name')->get();
+        if ($assigned || $actor->hasPermission('property_reports.scope.group')) $q->whereIn(DB::raw($sourceGroup), $groups->keys());
+        $q->where(fn ($b) => $b->whereIn(DB::raw($sourceBranch), $branches->keys())->when(!$branchScoped, fn ($b) => $b->orWhereNull(DB::raw($sourceBranch))));
+        if (isset($filters['branch_id'])) $q->where(DB::raw($sourceBranch), (int) $filters['branch_id']);
+        if (isset($filters['source_group_id'])) $q->where(DB::raw($sourceGroup), (int) $filters['source_group_id']);
+        $facts = (clone $q)->selectRaw($sourceGroup.' as source_id, '.$sellerGroup.' as seller_id, seller.id as employee_id, seller.name as employee_name, COUNT(*) as total')
+            ->groupBy(DB::raw($sourceGroup), DB::raw($sellerGroup), 'seller.id', 'seller.name')->get();
         $sellerOptions = $allGroups->only($facts->pluck('seller_id')->filter()->all());
         abort_if(isset($filters['seller_group_id']) && !$sellerOptions->has($filters['seller_group_id']), 422, 'SELLER_GROUP_NOT_IN_REPORT');
         $rows = [];
@@ -74,11 +78,11 @@ final class GroupSalesReport
             $matches = $facts->filter(function ($fact) use ($groups, $allGroups, $key) {
                 return (($groups->has($fact->source_id) ? $fact->source_id : 0).':'.($allGroups->has($fact->seller_id) ? $fact->seller_id : 0).':'.($fact->employee_id ?? 0)) === $key;
             });
-            $q->where(function ($query) use ($matches) {
+            $q->where(function ($query) use ($matches, $sourceGroup, $sellerGroup) {
                 foreach ($matches as $fact) {
-                    $query->orWhere(function ($item) use ($fact) {
-                        $item->where('listing_agent.branch_group_id', $fact->source_id)
-                            ->where('seller.branch_group_id', $fact->seller_id)->where('seller.id', $fact->employee_id);
+                    $query->orWhere(function ($item) use ($fact, $sourceGroup, $sellerGroup) {
+                        $item->where(DB::raw($sourceGroup), $fact->source_id)
+                            ->where(DB::raw($sellerGroup), $fact->seller_id)->where('seller.id', $fact->employee_id);
                     });
                 }
             });

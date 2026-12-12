@@ -555,12 +555,12 @@ class KpiConsistencyFeatureTest extends TestCase
         $this->getJson($url.'&branch_group_id='.$authorGroup->id)->assertForbidden();
     }
 
-    public function test_sales_follow_current_employee_across_groups_and_branches_for_all_history(): void
+    public function test_sales_remain_in_original_group_and_branch_after_employee_transfer(): void
     {
         [$admin, $seller, $oldBranch, $oldGroup] = $this->fixture();
         $this->employeeReportProperties();
         $branch = Branch::create(['name' => 'Destination']);
-        $group = BranchGroup::create(['name' => 'Current', 'branch_id' => $branch->id]);
+        $group = BranchGroup::create(['name' => 'Current', 'branch_id' => $oldBranch->id]);
         $author = User::create(['name' => 'Author', 'phone' => '900990003', 'role_id' => $seller->role_id,
             'branch_id' => $oldBranch->id, 'branch_group_id' => $oldGroup->id]);
         foreach (['2026-09-10', '2026-10-10'] as $date) {
@@ -569,6 +569,7 @@ class KpiConsistencyFeatureTest extends TestCase
                 'moderation_status' => 'sold', 'created_at' => $date.' 10:00:00', 'sold_at' => $date.' 12:00:00',
                 'company_commission_amount' => 100, 'company_commission_currency' => 'TJS']);
         }
+        (require database_path('migrations/2026_12_12_130000_preserve_deal_organization.php'))->up();
         $source = \DB::table('properties')->get()->toJson();
         $allBefore = $this->getJson('/api/reports/employees')->assertOk()->json('totals');
         $seller->update(['branch_id' => $branch->id, 'branch_group_id' => $group->id]);
@@ -576,29 +577,31 @@ class KpiConsistencyFeatureTest extends TestCase
         foreach (['' => 2, '&date_from=2026-10-01&date_to=2026-10-31' => 1] as $period => $count) {
             foreach (['branch_group_id' => [$oldGroup->id, $group->id], 'branch_id' => [$oldBranch->id, $branch->id]] as $filter => [$old, $new]) {
                 $oldRows = $this->getJson('/api/reports/employees?'.$filter.'='.$old.$period)->assertOk()->json('data');
-                $this->assertNotContains($seller->id, array_column($oldRows, 'employee_id'));
+                $this->assertSame($count, collect($oldRows)->firstWhere('employee_id', $seller->id)['sales']);
                 $this->getJson('/api/reports/employees?'.$filter.'='.$new.$period)->assertOk()
                     ->assertJsonCount(1, 'data')->assertJsonPath('data.0.employee_id', $seller->id)
-                    ->assertJsonPath('data.0.sales', $count);
+                    ->assertJsonPath('data.0.sales', 0);
             }
         }
-        // The calendar-month banner follows the same employee as the inventory.
-        $this->getJson('/api/reports/employees?branch_group_id='.$group->id.'&kpi_month=2026-10')->assertOk()
-            ->assertJsonPath('data.0.result_kpi.sale.count', 1)->assertJsonPath('data.0.result_kpi.sale.amount', 100);
+        // The calendar-month banner retains the original deal group as well.
+        $bannerRows = $this->getJson('/api/reports/employees?branch_group_id='.$oldGroup->id.'&kpi_month=2026-10')->assertOk()->json('data');
+        $banner = collect($bannerRows)->firstWhere('employee_id', $seller->id);
+        $this->assertEquals(1, $banner['result_kpi']['sale']['count']);
+        $this->assertEquals(100, $banner['result_kpi']['sale']['amount']);
         foreach (['rop', 'branch_director'] as $roleSlug) {
             $role = Role::create(['name' => $roleSlug, 'slug' => $roleSlug]);
             $leader = User::create(['name' => $roleSlug, 'phone' => '90099000'.($roleSlug === 'rop' ? 4 : 5),
-                'role_id' => $role->id, 'branch_id' => $branch->id]);
-            if ($roleSlug === 'rop') $leader->supervisedGroups()->attach($group->id);
+                'role_id' => $role->id, 'branch_id' => $oldBranch->id]);
+            if ($roleSlug === 'rop') $leader->supervisedGroups()->attach($oldGroup->id);
             Sanctum::actingAs($leader);
             $rows = $this->getJson('/api/reports/employees?kpi_month=2026-10')->assertOk()->json('data');
             $row = collect($rows)->firstWhere('employee_id', $seller->id);
             $this->assertSame(2, $row['sales']);
             $this->assertSame(1, $row['result_kpi']['sale']['count']);
             $this->assertEquals(100, $row['result_kpi']['sale']['amount']);
-            // ROP aggregate access does not expose foreign CRM cards.
+            // Historical report access stays within the original property group.
             if ($roleSlug === 'rop') {
-                $this->getJson('/api/properties/count?report_context=1')->assertOk()->assertJsonPath('count', 0);
+                $this->getJson('/api/properties/count?report_context=1')->assertOk()->assertJsonPath('count', 2);
             }
         }
         $this->assertSame($source, \DB::table('properties')->get()->toJson());

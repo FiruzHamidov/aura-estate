@@ -450,7 +450,7 @@ class KpiResultsFeatureTest extends TestCase
         $p->moderation_status = 'sold';
         $service->record($p, 'event-4');
         $fact = $service->forPeriod('2026-11-01', '2026-11-30')->sole();
-        $this->assertSame(2, (int) $fact->branch_group_id);
+        $this->assertSame(1, (int) $fact->branch_group_id);
         $this->assertSame(20000.0, $service->amount($fact, 'TJS', null));
         $this->assertDatabaseCount('kpi_result_facts', 4);
     }
@@ -533,7 +533,82 @@ class KpiResultsFeatureTest extends TestCase
         $this->postJson('/api/motivation/rules', array_replace($payload, ['date_from' => '2026-12-02']))->assertUnprocessable();
     }
 
-    public function test_current_employee_projection_preserves_facts_and_closed_snapshots_after_transfer(): void
+    public function test_participant_income_scope_and_leaders_are_frozen_and_migration_preserves_existing_facts(): void
+    {
+        (require database_path('migrations/2026_09_08_120000_create_rop_group_access.php'))->up();
+        Schema::create('property_agent_sales', function (Blueprint $t) {
+            $t->unsignedBigInteger('property_id');
+            $t->unsignedBigInteger('agent_id');
+        });
+        $helper = $this->user('agent', 2);
+        $rop = $this->user('rop', 1);
+        $rop->supervisedGroups()->attach(1);
+        $property = $this->property();
+        DB::table('property_agent_sales')->insert(['property_id' => $property->id, 'agent_id' => $helper->id]);
+        app(ResultFactService::class)->record($property, 'before-migration');
+        $original = DB::table('kpi_result_facts')->get()->toJson();
+        (require database_path('migrations/2026_12_12_130000_preserve_deal_organization.php'))->up();
+        $this->assertSame($original, DB::table('kpi_result_facts')->get()->toJson());
+        $this->agent->update(['branch_group_id' => 2]);
+        $helper->update(['branch_group_id' => 1]);
+        $service = app(\App\Services\DealOrganization::class);
+        foreach ([$this->agent->id => 1, $helper->id => 2] as $id => $expected) {
+            $expression = $service->expression('branch_group_id', (string) $id);
+            $this->assertEquals($expected, DB::table('properties')->where('id', $property->id)->selectRaw($expression.' as scope')->value('scope'));
+        }
+        // A newly entered backdated sale also restores the previous ROP assignment.
+        $rop->supervisedGroups()->detach();
+        DB::table('group_access_audit_logs')->insert([
+            'event' => 'rop_groups_replaced', 'subject_type' => 'user', 'subject_id' => $rop->id,
+            'actor_id' => $this->admin->id, 'old_values' => json_encode(['group_ids' => [1]]),
+            'new_values' => json_encode(['group_ids' => []]), 'created_at' => '2026-11-15 12:00:00',
+        ]);
+        $this->assertSame([$rop->id], $service->leadersAt(1, \Carbon\CarbonImmutable::parse('2026-11-10', config('app.timezone'))));
+        $this->assertSame([], $service->leadersAt(1, \Carbon\CarbonImmutable::parse('2026-11-20', config('app.timezone'))));
+    }
+
+    public function test_backdated_sales_keep_sale_date_group_and_rop_after_transfer(): void
+    {
+        (require database_path('migrations/2026_09_08_120000_create_rop_group_access.php'))->up();
+        (require database_path('migrations/2026_12_12_130000_preserve_deal_organization.php'))->up();
+        $rop = $this->user('rop', 1);
+        $rop->supervisedGroups()->attach(1);
+        $this->agent->update(['branch_group_id' => 2]);
+        DB::table('group_access_audit_logs')->insert([
+            'event' => 'employee_group_transferred', 'subject_type' => 'user', 'subject_id' => $this->agent->id,
+            'actor_id' => $this->admin->id, 'old_values' => json_encode(['branch_id' => 1, 'branch_group_id' => 1]),
+            'new_values' => json_encode(['branch_id' => 1, 'branch_group_id' => 2]), 'created_at' => '2026-11-15 12:00:00',
+        ]);
+        Carbon::setTestNow(Carbon::parse('2026-11-20 12:00:00', config('app.timezone')));
+        $before = $this->property(['sold_at' => '2026-11-10 12:00:00']);
+        $after = $this->property(['sold_at' => '2026-11-18 12:00:00']);
+        $facts = app(ResultFactService::class);
+        $facts->record($before, 'backdated-before');
+        $facts->record($after, 'backdated-after');
+        $this->assertEquals(1, $facts->currentQuery()->where('property_id', $before->id)->value('branch_group_id'));
+        $this->assertEquals(2, $facts->currentQuery()->where('property_id', $after->id)->value('branch_group_id'));
+        $this->assertSame([$rop->id], json_decode(DB::table('property_deal_organizations')->where('property_id', $before->id)->value('rop_ids'), true));
+        $rop->supervisedGroups()->detach();
+        $before->actual_sale_price = 2000;
+        $facts->record($before, 'financial-correction');
+        $this->assertSame([$rop->id], json_decode(DB::table('property_deal_organizations')->where('property_id', $before->id)->value('rop_ids'), true));
+        $report = app(\App\Services\Kpi\ResultReportService::class);
+        foreach ([1, 2] as $group) {
+            $this->assertEquals(1, $report->report($this->admin, ['month' => '2026-11', 'branch_group_id' => $group])['rows']->sum('sale.count'));
+            $request = new \Illuminate\Http\Request(['branch_group_id' => $group]);
+            $request->setUserResolver(fn () => $this->admin);
+            $query = Property::query();
+            app(\App\Services\PropertyReportQuery::class)->applyBranchAccessFilter($request, $query,
+                reportOwnerExpression: app(\App\Services\SalesAttributionService::class)->primarySellerExpression(), currentEmployeeScope: true);
+            $this->assertSame([$group === 1 ? $before->id : $after->id], $query->pluck('id')->all());
+        }
+        // Explicit date correction re-resolves attribution rather than freezing the wrong date.
+        $before->sold_at = '2026-11-19 12:00:00';
+        $facts->record($before, 'date-correction');
+        $this->assertEquals(2, $facts->currentQuery()->where('property_id', $before->id)->value('branch_group_id'));
+    }
+
+    public function test_general_report_preserves_historical_group_and_closed_snapshots_after_transfer(): void
     {
         (require database_path('migrations/2026_09_08_120000_create_rop_group_access.php'))->up();
         $rop = $this->user('rop', 2);
@@ -547,13 +622,14 @@ class KpiResultsFeatureTest extends TestCase
         $factsBefore = DB::table('kpi_result_facts')->get()->toJson();
         $periodsBefore = DB::table('kpi_result_periods')->get()->toJson();
         $this->agent->update(['branch_group_id' => 2]);
-        $row = $service->report($rop, $filters)['rows']->sole();
-        $this->assertSame(2, $row['branch_group_id']);
-        $this->assertSame('Группа 2', $row['branch_group_name']);
+        $this->assertSame(0, $service->report($rop, $filters)['rows']->sum('sale.count'));
+        $row = $service->report($this->admin, $filters + ['branch_group_id' => 1])['rows']->sole();
+        $this->assertSame(1, $row['branch_group_id']);
+        $this->assertSame('Группа 1', $row['branch_group_name']);
         $this->assertTrue($row['closed']);
         $this->assertSame(1, $row['sale']['count']);
         $this->assertEquals(150, $row['sale']['amount']);
-        $this->assertCount(0, $service->report($this->admin, $filters + ['branch_group_id' => 1])['rows']);
+        $this->assertSame(0, $service->report($this->admin, $filters + ['branch_group_id' => 2])['rows']->sum('sale.count'));
         // Dedicated financial history keeps the original period and access rules.
         $historical = $service->report($this->admin, ['month' => '2026-11', 'user_id' => $this->agent->id])['rows']->sole();
         $this->assertSame(1, $historical['branch_group_id']);

@@ -5,7 +5,7 @@ namespace App\Services;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Collection;
 
-/** Current organizational assignments, not a historical payroll snapshot. */
+/** Report leadership follows the recorded deal, not later staff transfers. */
 class PropertyReportStaff
 {
     public function attach(Collection $properties): void
@@ -38,12 +38,22 @@ class PropertyReportStaff
                     $mop->whereIn('branch_group_id', $groupIds)->whereHas('role', fn ($role) => $role->where('slug', 'mop'));
                 });
             })->orderBy('name')->get();
+        $saved = \Illuminate\Support\Facades\Schema::hasTable('property_deal_organizations')
+            ? \Illuminate\Support\Facades\DB::table('property_deal_organizations')->whereIn('property_id', $properties->modelKeys())->get()->groupBy('property_id') : collect();
+        $leaderIds = $saved->flatten(1)->flatMap(fn ($row) => json_decode($row->rop_ids, true) ?? [])->unique();
+        $pastLeaders = User::query()->whereIn('id', $leaderIds)->get(['id', 'name']);
         foreach ($properties as $property) {
             $property->setAttribute('report_commission', $commission->calculate($property, $currentRates));
             $source = $sources->get($property->id);
             foreach (['rop' => 'branch_id', 'mop' => 'branch_group_id'] as $role => $scope) {
                 $leaders = $staff->filter(fn ($person) => $source?->{$scope} && $person->role?->slug === $role && $person->{$scope} === $source->{$scope}
                 )->merge($property->saleAgents->filter(fn ($person) => $person->role?->slug === $role))->unique('id');
+                if ($role === 'rop' && in_array($property->moderation_status, ['sold', 'rented'], true)) {
+                    $snapshot = $saved->get($property->id, collect())->firstWhere('user_id', $source?->id);
+                    // No fabricated branch-wide ROP attribution for legacy deals.
+                    $leaders = ($snapshot ? $pastLeaders->whereIn('id', json_decode($snapshot->rop_ids, true) ?? []) : collect())
+                        ->merge($property->saleAgents->filter(fn ($person) => $person->role?->slug === 'rop'))->unique('id');
+                }
                 $property->setAttribute('report_'.$role, $leaders->map(function ($person) use ($property) {
                     $participant = $property->saleAgents->firstWhere('id', $person->id);
 
