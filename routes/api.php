@@ -720,6 +720,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::get('/bookings/agents-report', [BookingController::class, 'agentsReport']);
 
         // Отчёты
+        Route::get('/reports/properties/cancelled-deposits', [PropertyReportController::class, 'cancelledDeposits']);
         Route::get('/reports/properties/group-sales', [PropertyReportController::class, 'groupSales']);
         Route::get('/reports/properties/status-inventory', [PropertyReportController::class, 'statusInventory']);
         // --- Агентские отчёты (дополнительно) ---

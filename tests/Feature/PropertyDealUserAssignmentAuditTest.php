@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\DB;
+
 use App\Models\Branch;
 use App\Models\Property;
 use App\Models\PropertyStatus;
@@ -875,6 +877,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
     public function test_cancelling_deposit_restores_available_state_and_clears_current_deposit(): void
     {
         [, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_12_150000_create_cancelled_deposits.php'))->up();
         $this->postJson('/api/properties/'.$property->id.'/deal', $this->depositPayload(['version' => 1]))->assertOk();
         $this->postJson('/api/properties/'.$property->id.'/deal', ['deal_status' => 'available', 'version' => 2])->assertOk();
         $property->refresh();
@@ -890,6 +893,13 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->postJson('/api/properties/'.$property->id.'/deal', ['deal_status' => 'available', 'version' => 4])->assertOk();
         $this->assertSame('pending', $property->fresh()->moderation_status);
         $this->assertSame('pending', $property->fresh()->publication_status);
+        $this->assertSame(2, DB::table('cancelled_deposits')->where('property_id', $property->id)->count());
+        app(\App\Services\CancelledDepositRecorder::class)->backfill();
+        $this->assertSame(2, DB::table('cancelled_deposits')->where('property_id', $property->id)->count());
+        $snapshot = json_decode(DB::table('cancelled_deposits')->first()->snapshot, true);
+        $this->assertNotNull($snapshot['amount']);
+        $this->assertNotNull($snapshot['employee_id']);
+
     }
 
     public function test_explicit_sale_date_is_saved_corrected_and_validated(): void
