@@ -12,6 +12,8 @@ class PropertyReportStaff
     {
         $properties->loadMissing(['saleUser:id,name,branch_id,branch_group_id', 'agent:id,name,branch_id,branch_group_id', 'creator', 'saleAgents.role']);
         $attribution = app(SalesAttributionService::class);
+        $commission = app(PropertyReportCommission::class);
+        $currentRates = app(SaleCommissionPolicy::class)->current();
         $sellers = User::query()->select(['id', 'name', 'branch_id', 'branch_group_id'])
             ->whereIn('id', $properties->map(fn ($property) => $attribution->primarySellerId($property))->filter()->unique())
             ->get()->keyBy('id');
@@ -37,6 +39,7 @@ class PropertyReportStaff
                 });
             })->orderBy('name')->get();
         foreach ($properties as $property) {
+            $property->setAttribute('report_commission', $commission->calculate($property, $currentRates));
             $source = $sources->get($property->id);
             foreach (['rop' => 'branch_id', 'mop' => 'branch_group_id'] as $role => $scope) {
                 $leaders = $staff->filter(fn ($person) => $source?->{$scope} && $person->role?->slug === $role && $person->{$scope} === $source->{$scope}

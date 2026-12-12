@@ -196,6 +196,48 @@ Schema::create('settings', function (Blueprint $t) {
         $this->assertDatabaseCount('sale_commission_policy_history', 1);
     }
 
+    public function test_report_estimate_reads_settings_and_keeps_receipts_separate(): void
+    {
+        $report = app(\App\Services\PropertyReportCommission::class);
+        $policy = app(SaleCommissionPolicy::class);
+        $property = new Property(['offer_type' => 'sale', 'moderation_status' => 'deposit', 'price' => 500000,
+            'currency' => 'TJS', 'received_commission_amount' => 8000, 'received_commission_currency' => 'TJS']);
+        $result = $report->calculate($property, $policy->current());
+        $this->assertEquals(10000, $result['expected_amount']);
+        $this->assertEquals(8000, $result['received_amount']);
+        Setting::create(['key' => SaleCommissionPolicy::KEY, 'value' => json_encode(['total_percent' => 3])]);
+        $this->assertEquals(15000, $report->calculate($property, $policy->current())['expected_amount']);
+        $property->received_commission_amount = null;
+        $this->assertNull($report->calculate($property, $policy->current())['received_amount']);
+        $property->received_commission_amount = 0;
+        $this->assertSame(0.0, $report->calculate($property, $policy->current())['received_amount']);
+        $property->discount_price = 400000;
+        $this->assertEquals(12000, $report->calculate($property, $policy->current())['expected_amount']);
+        $property->price = null;
+        $property->discount_price = null;
+        $this->assertNull($report->calculate($property, $policy->current())['expected_amount']);
+    }
+
+    public function test_report_uses_closed_deal_snapshot_price_and_currency_without_converting_receipts(): void
+    {
+        $report = app(\App\Services\PropertyReportCommission::class);
+        $property = new Property(['offer_type' => 'sale', 'moderation_status' => 'sold', 'price' => 500000,
+            'currency' => 'TJS', 'actual_sale_price' => 45000, 'actual_sale_currency' => 'USD',
+            'received_commission_amount' => 850, 'received_commission_currency' => 'USD']);
+        $property->sale_commission_policy = json_encode(SaleCommissionPolicy::DEFAULTS);
+        $result = $report->calculate($property, ['total_percent' => 3]);
+        $this->assertEquals(900, $result['expected_amount']);
+        $this->assertEquals('USD', $result['expected_currency']);
+        $this->assertEquals(850, $result['received_amount']);
+        $this->assertEquals('USD', $result['received_currency']);
+        $this->assertEquals('deal', $result['rate_source']);
+        $this->assertEquals('actual_sale', $result['price_basis']);
+        $property->actual_sale_price = '100.25';
+        $this->assertEquals(2.01, $report->calculate($property, ['total_percent' => 3])['expected_amount']);
+        $property->offer_type = 'rent';
+        $this->assertNull($report->calculate($property, ['total_percent' => 3]));
+    }
+
     public function test_income_split_and_rounding_preserve_total_and_snapshot_rates(): void
     {
         $seller = $this->user('agent', 2);
