@@ -15,7 +15,7 @@ class EnsureUserIsNotClient
 
         $action = $request->route()?->getActionName();
         if ($action && str_starts_with($action, 'App\\Http\\Controllers\\PropertyReportController@')) {
-            abort_unless($user?->hasPermission('property_reports.view'), 403, 'FORBIDDEN_ACTION');
+            abort_unless($user?->hasPermission($action === 'App\\Http\\Controllers\\PropertyReportController@cancelledDeposits' ? 'property_reports.cancelled_deposits.view' : 'property_reports.view'), 403, 'FORBIDDEN_ACTION');
             return $next($request);
         }
 

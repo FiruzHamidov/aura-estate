@@ -54,15 +54,18 @@ final class ResultFactService
             }
             $sellerId = app(SalesAttributionService::class)->primarySellerId($property);
             $seller = $sellerId ? User::find($sellerId) : null;
+            $closedAt = $property->sold_at ? CarbonImmutable::parse($property->sold_at, (string) config('app.timezone', 'Asia/Dushanbe'))->utc()->toDateTimeString() : $previous?->closed_at;
+            $retain = $previous && (int) $previous->user_id === $sellerId && $previous->closed_at === $closedAt;
+            $scope = $seller ? app(\App\Services\DealOrganization::class)->userAt($seller, $closedAt ? CarbonImmutable::parse($closedAt, 'UTC') : CarbonImmutable::now()) : [];
             $fact = [
                 'property_id' => $property->id, 'source_event' => $event,
                 'supersedes_id' => $previous?->id, 'user_id' => $active ? ($sellerId ?: null) : $previous?->user_id,
-                // Corrections retain attribution scope unless the seller changes explicitly.
-                'branch_id' => $previous && $previous->state === 'active' && (int) $previous->user_id === $sellerId ? $previous->branch_id : $seller?->branch_id,
-                'branch_group_id' => $previous && $previous->state === 'active' && (int) $previous->user_id === $sellerId ? $previous->branch_group_id : $seller?->branch_group_id,
+                // Financial corrections retain scope; a changed seller/date resolves history again.
+                'branch_id' => $retain ? $previous->branch_id : ($scope['branch_id'] ?? null),
+                'branch_group_id' => $retain ? $previous->branch_group_id : ($scope['branch_group_id'] ?? null),
                 'kind' => $active ? ($property->moderation_status === 'sold' ? 'sale' : 'rental') : $previous->kind,
                 'state' => $active ? 'active' : 'reversed',
-                'closed_at' => $property->sold_at ? CarbonImmutable::parse($property->sold_at, (string) config('app.timezone', 'Asia/Dushanbe'))->utc()->toDateTimeString() : $previous?->closed_at,
+                'closed_at' => $closedAt,
                 'amount' => $property->actual_sale_price,
                 'rental_monthly_amount' => $property->rental_monthly_amount,
                 'rental_contract_amount' => $property->rental_contract_amount,
@@ -79,6 +82,7 @@ final class ResultFactService
                     : null;
             }
             DB::table('kpi_result_facts')->insert($fact);
+            app(\App\Services\DealOrganization::class)->save($property, (object) $fact);
             if (Schema::hasTable('agent_rating_state')) {
                 DB::table('agent_rating_state')->where('key', 'synced_at')->update(['value' => 0]);
             }
@@ -148,11 +152,16 @@ final class ResultFactService
 
         $facts = $facts->concat($properties->map(function ($property) use ($users, $attribution, $storageTimezone, $participants, $includeFinancials) {
             $userId = $attribution->primarySellerId($property);
+            $savedScope = Schema::hasTable('property_deal_organizations')
+                ? DB::table('property_deal_organizations')->where('property_id', $property->id)->where('user_id', $userId)->first() : null;
+            $user = $users->get($userId);
+            $scope = $savedScope ? (array) $savedScope : ($user ? app(\App\Services\DealOrganization::class)->userAt($user,
+                $property->sold_at ? CarbonImmutable::parse($property->sold_at, $storageTimezone) : CarbonImmutable::now()) : []);
 
             return (object) ([
                 'id' => null, 'source_event' => 'legacy-property-'.$property->id,
                 'property_id' => $property->id, 'user_id' => $userId,
-                'branch_id' => $users->get($userId)?->branch_id, 'branch_group_id' => $users->get($userId)?->branch_group_id,
+                'branch_id' => $scope['branch_id'] ?? null, 'branch_group_id' => $scope['branch_group_id'] ?? null,
                 'kind' => $property->moderation_status === 'sold' ? 'sale' : 'rental',
                 'state' => 'active', 'closed_at' => $property->sold_at ? CarbonImmutable::parse($property->sold_at, $storageTimezone)->utc()->toDateTimeString() : null,
                 'amount' => $property->actual_sale_price ?? null, 'currency' => $property->actual_sale_currency ?? null,

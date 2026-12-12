@@ -113,6 +113,17 @@ class GroupSalesReportTest extends \Tests\TestCase
         ]);
     }
 
+    public function test_group_sales_and_details_keep_original_seller_group_after_transfer(): void
+    {
+        Sanctum::actingAs(User::findOrFail(101));
+        (require database_path('migrations/2026_12_12_130000_preserve_deal_organization.php'))->up();
+        $before = $this->getJson(self::REPORT)->assertOk()->json('rows');
+        DB::table('users')->where('id', 202)->update(['branch_group_id' => 12, 'branch_id' => 1]);
+        $this->assertSame($before, $this->getJson(self::REPORT)->assertOk()->json('rows'));
+        $this->getJson(self::REPORT.'&source_group_id=10&seller_group_id=20&relation=other')->assertOk()->assertJsonPath('totals.total', 1);
+        $this->getJson(self::REPORT.'&details_key=10:20:202')->assertOk()->assertJsonPath('details.objects.0.id', 1);
+    }
+
     public function test_sales_count_whole_objects_once_and_resolve_actual_seller(): void
     {
         Sanctum::actingAs(User::findOrFail(101));

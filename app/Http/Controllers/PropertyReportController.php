@@ -21,6 +21,19 @@ class PropertyReportController extends Controller
     {
     }
 
+    public function cancelledDeposits(Request $request, \App\Services\CancelledDepositReport $report)
+    {
+        $filters = $request->validate([
+            'date_from' => 'required|date_format:Y-m-d',
+            'date_to' => 'required|date_format:Y-m-d|after_or_equal:date_from',
+            'branch_id' => 'nullable|integer|min:1', 'rop_id' => 'nullable|integer|min:1',
+            'page' => 'nullable|integer|min:1|max:100000',
+            'export' => 'nullable|boolean',
+        ]);
+        return response()->json($report->build($request->user(), array_filter($filters, fn ($v) => $v !== null)))
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function statusInventory(Request $request, \App\Services\ListingStatusReport $report)
     {
         $filters = $request->validate([

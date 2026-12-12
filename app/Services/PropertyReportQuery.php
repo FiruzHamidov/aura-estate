@@ -152,6 +152,22 @@ class PropertyReportQuery
             $query->whereRaw('1 = 0');
             return;
         }
+        if ($currentEmployeeScope && $query->getModel() instanceof Property) {
+            $owner = $reportOwnerExpression ?? $this->ownerExpression();
+            $history = app(DealOrganization::class);
+            $group = DB::raw($history->expression('branch_group_id', $owner));
+            $branch = DB::raw($history->expression('branch_id', $owner));
+            if ($authUser?->usesAssignedGroupScope()) {
+                $query->whereIn($group, app(\App\Support\RopGroupAccess::class)->groupsQuery($authUser))
+                    ->where($branch, $authUser->branch_id ?? 0);
+            } else {
+                if ($authUser?->hasPermission('property_reports.scope.group')) $query->where($group, $authUser->branch_group_id ?? 0);
+                if ($authUser?->hasPermission('property_reports.scope.branch')) $query->where($branch, $authUser->branch_id ?? 0);
+            }
+            if ($request->filled('branch_group_id')) $query->whereIn($group, array_map('intval', $this->toArray($request->input('branch_group_id'))));
+            if ($request->filled('branch_id')) $query->whereIn($branch, array_map('intval', $this->toArray($request->input('branch_id'))));
+            return;
+        }
         if ($authUser?->usesAssignedGroupScope()) {
             $access = app(\App\Support\RopGroupAccess::class);
             $isBooking = $query->getModel() instanceof Booking;
