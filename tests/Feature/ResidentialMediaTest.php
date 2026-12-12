@@ -101,6 +101,28 @@ class ResidentialMediaTest extends TestCase
         $this->get($public)->assertNotFound();
     }
 
+    public function test_layout_image_is_the_public_unit_cover_until_a_unit_photo_is_added(): void
+    {
+        $admin = $this->actor();
+        $building = $this->building($admin);
+        Sanctum::actingAs($admin);
+        $block = $building->blocks()->create(['name' => 'A']);
+        $entrance = $building->entrances()->create(['block_id' => $block->id, 'name' => '1', 'residential_floor_from' => 2, 'residential_floor_to' => 15]);
+        $layout = $building->layouts()->create(['code' => '2K', 'rooms' => 2, 'typical_area' => 60]);
+        app(\App\Services\Residential\PlanImages::class)->store($admin, $building, 'layouts', $layout->id, UploadedFile::fake()->image('layout.jpg', 900, 600), ['version' => 1]);
+        $unit = $building->units()->create(['name' => 'Unit', 'block_id' => $block->id, 'entrance_id' => $entrance->id, 'layout_id' => $layout->id, 'area' => 60, 'rooms' => 2, 'floor' => 2, 'position_on_floor' => 1, 'publication_status' => 'published', 'availability_status' => 'available']);
+        $base = '/api/new-buildings/'.$building->id;
+        $cover = $this->getJson($base.'/units')->assertOk()->json('data.0.cover_url');
+        $this->assertNotEmpty($cover);
+        $this->get($cover)->assertOk()->assertHeader('Content-Type', 'image/webp');
+        $this->getJson($base.'/availability-grid?block_id='.$block->id.'&entrance_id='.$entrance->id)->assertOk()->assertJsonPath('data.cells.0.cover_url', $cover);
+        $this->getJson($base.'/units/'.$unit->id)->assertOk()->assertJsonPath('cover_url', $cover);
+        $this->postJson($base.'/units/'.$unit->id.'/photos', ['photo' => [UploadedFile::fake()->image('own.jpg')]])->assertCreated();
+        $photoCover = $this->getJson($base.'/units')->assertOk()->json('data.0.cover_url');
+        $this->assertNotSame($cover, $photoCover);
+        $this->get($photoCover)->assertOk();
+    }
+
     public function test_photo_delete_revokes_url_and_keeps_original_recoverable(): void
     {
         $admin = $this->actor();

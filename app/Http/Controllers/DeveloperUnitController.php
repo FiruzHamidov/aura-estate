@@ -26,7 +26,7 @@ class DeveloperUnitController extends Controller
         $this->publicBuilding($new_building);
         $filters = (new InventoryFilters)->validate($request->all());
         $query = $this->inventory->units($new_building->id, $filters);
-        $page = $this->inventory->sortUnits($query, $filters)->with(['block', 'entrance', 'coverPhoto'])->paginate($filters['per_page'] ?? 20)->withQueryString();
+        $page = $this->inventory->sortUnits($query, $filters)->with(['block', 'entrance', 'coverPhoto', 'layout'])->paginate($filters['per_page'] ?? 20)->withQueryString();
         $page->setCollection($page->getCollection()->map(fn ($unit) => $this->public->unit($unit)));
 
         return response()->json($page->toArray() + ['meta' => $this->counts($new_building, $filters) + ['page' => $page->currentPage(), 'per_page' => $page->perPage()]]);
@@ -62,7 +62,7 @@ class DeveloperUnitController extends Controller
         $request->validate(['block_id' => 'required|integer|min:1', 'entrance_id' => 'required|integer|min:1']);
         $entrance = NewBuildingEntrance::query()->where('new_building_id', $new_building->id)->where('block_id', $filters['block_id'])->findOrFail($filters['entrance_id']);
         $matched = $this->inventory->units($new_building->id, $filters)->pluck('id')->flip();
-        $geometry = $new_building->units()->availability(['available', 'reserved', 'sold'])->where('entrance_id', $entrance->id)->whereNotNull('position_on_floor')->whereNotNull('floor')->with(['block', 'entrance', 'coverPhoto'])->orderByDesc('floor')->orderBy('position_on_floor')->get();
+        $geometry = $new_building->units()->availability(['available', 'reserved', 'sold'])->where('entrance_id', $entrance->id)->whereNotNull('position_on_floor')->whereNotNull('floor')->with(['block', 'entrance', 'coverPhoto', 'layout'])->orderByDesc('floor')->orderBy('position_on_floor')->get();
 
         return response()->json(['data' => ['entrance' => $entrance->only(['id', 'name', 'residential_floor_from', 'residential_floor_to', 'technical_floors']),
             'cells' => $geometry->map(fn ($unit) => $this->public->unit($unit) + ['matches_filter' => $matched->has($unit->id)]),
@@ -107,6 +107,7 @@ class DeveloperUnitController extends Controller
 
         $record = $new_building->units()->with(['block', 'entrance', 'layout', 'photos'])->findOrFail($unit->id);
         [$publication, $availability] = \App\Services\Residential\InventoryStatus::unit($record->getAttributes());
+
         return array_replace($record->toArray(), ['publication_status' => $publication, 'availability_status' => $availability, 'rooms' => \App\Services\Residential\InventoryStatus::rooms($record->getAttributes())]);
     }
 
