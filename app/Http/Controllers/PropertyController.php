@@ -989,17 +989,20 @@ class PropertyController extends Controller
             app(\App\Services\PropertyReportStaff::class)->attach($result->getCollection());
         }
 
-        $result->getCollection()->load('agent');
+        $result->getCollection()->load(['agent', 'depositUser:id,name']);
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
         $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
         $result->through(function (Property $property) use ($visibility, $request, $callControls): array {
             $responsible = $property->agent?->only(['id', 'name', 'photo']);
             $property->unsetRelation('agent');
+            $depositReceiver = $property->depositUser?->only(['id', 'name']);
+            $property->unsetRelation('depositUser');
             $payload = $property->toArray();
             if ($this->canAccessOwnerPrice($request->user(), $property)) {
                 $payload['owner_price'] = $property->owner_price;
             }
             return [...$payload, 'responsible_agent' => $responsible,
+                'report_deposit_receiver' => $depositReceiver,
                 'owner_call_control' => $callControls[$property->id] ?? null,
                 'publication_visibility' => $visibility[$property->id]];
         });

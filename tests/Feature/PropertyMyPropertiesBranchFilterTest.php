@@ -733,6 +733,23 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         return [$actor, $author, $property];
     }
 
+    public function test_internal_report_identifies_the_actual_deposit_receiver_without_financial_permission(): void
+    {
+        [$actor, $author, $property] = $this->consistencyFixture();
+        Schema::table('properties', fn (Blueprint $table) => $table->unsignedBigInteger('deposit_user_id')->nullable());
+        $receiver = User::create(['name' => 'Inactive receiver from another group', 'phone' => '900999888',
+            'email' => 'receiver@example.test', 'role_id' => $author->role_id, 'branch_id' => 3,
+            'branch_group_id' => 30, 'status' => 'inactive']);
+        $property->forceFill(['deposit_user_id' => $receiver->id])->saveQuietly();
+        $response = $this->getJson('/api/my-properties')->assertOk();
+        $response->assertJsonPath('data.0.report_deposit_receiver', ['id' => $receiver->id, 'name' => $receiver->name])
+            ->assertJsonMissingPath('data.0.report_deposit_receiver.phone')
+            ->assertJsonMissingPath('data.0.deposit_user')
+            ->assertJsonMissingPath('data.0.report_rop');
+        $property->forceFill(['deposit_user_id' => null])->saveQuietly();
+        $this->getJson('/api/my-properties')->assertOk()->assertJsonPath('data.0.report_deposit_receiver', null);
+    }
+
     public function test_internal_list_exposes_the_same_safe_responsible_contact_as_catalog(): void
     {
         [$actor, $author, $property] = $this->consistencyFixture();
