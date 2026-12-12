@@ -655,6 +655,38 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         return [$actor, $property];
     }
 
+    public function test_multiple_participants_and_dual_side_employee_save_balanced_commissions(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $people = [$actor];
+        for ($i = 1; $i < 7; $i++) $people[] = $this->makeUser($actor->role, $actor->branch_id, 'team-'.$i);
+        $rows = [];
+        foreach (['sale', 'listing'] as $side) {
+            $ids = $side === 'sale' ? [0, 1, 2, 3] : [0, 4, 5, 6];
+            foreach ($ids as $i) $rows[] = ['agent_id' => $people[$i]->id, 'team' => $side,
+                'role' => $side === 'sale' ? 'assistant' : 'main', 'commission_amount' => 625, 'commission_currency' => 'TJS'];
+        }
+        $payload = $this->salePayload(['version' => 1, 'actual_sale_price' => 500000,
+            'sale_user_id' => $actor->id, 'received_commission_amount' => 10000, 'received_commission_currency' => 'TJS', 'agents' => $rows]);
+        $url = '/api/properties/'.$property->id.'/deal';
+        $this->postJson($url, $payload)->assertOk();
+        $this->assertDatabaseHas('property_agent_sales', ['property_id' => $property->id, 'agent_id' => $actor->id, 'agent_commission_amount' => 1250]);
+        $this->assertEquals(7, \Illuminate\Support\Facades\DB::table('property_agent_sales')->where('property_id', $property->id)->count());
+        $this->assertCount(8, json_decode($property->fresh()->sale_commission_participants, true));
+        $payload['version'] = 2;
+        $payload['agents'][0]['commission_amount'] = 700;
+        $payload['agents'][1]['commission_amount'] = 550;
+        $this->postJson($url, $payload)->assertOk();
+        $payload['version'] = 3;
+        $payload['agents'][0]['commission_amount'] += 100;
+        $payload['agents'][4]['commission_amount'] -= 100;
+        $this->postJson($url, $payload)->assertUnprocessable()->assertJsonValidationErrors('agents', 'details.errors');
+        $payload['agents'] = [...$rows, $rows[0]];
+        $this->postJson($url, $payload)->assertUnprocessable()->assertJsonValidationErrors('agents.8.agent_id', 'details.errors');
+        $this->assertEquals(3, $property->fresh()->moderation_version);
+    }
+
     public function test_actual_received_fee_is_split_once_and_new_clients_can_correct_it(): void
     {
         [$actor, $property] = $this->workflowFixture();

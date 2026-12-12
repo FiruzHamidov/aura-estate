@@ -3702,11 +3702,6 @@ class PropertyController extends Controller
             })
             ->values();
 
-        if ($payload->count() > 3) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
-                'agents' => 'Можно указать не более 3 продавцов для одного объекта.',
-            ]);
-        }
 
         return $payload
             ->mapWithKeys(fn (array $item) => [$item['agent_id'] => $item['pivot']])
