@@ -14,7 +14,7 @@ final class SimilarInventory
     {
         $rooms = InventoryStatus::rooms($source->getAttributes());
         $city = $building->location?->city;
-        $base = DeveloperUnit::query()->available()->whereKeyNot($source->id)->with(['block', 'entrance', 'coverPhoto']);
+        $base = DeveloperUnit::query()->available()->whereKeyNot($source->id)->with(['block', 'entrance', 'coverPhoto', 'layout']);
         if ($rooms !== null) {
             $base->whereRaw(InventoryQuery::ROOMS_SQL.' = ?', [$rooms]);
         }

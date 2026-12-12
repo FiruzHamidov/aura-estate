@@ -26,7 +26,7 @@ final class FavoriteObjects
             $ids = $references->pluck('id')->unique()->all();
             $query = match ($type) {
                 'new_building' => app(InventoryQuery::class)->withAggregates(app(InventoryQuery::class)->buildings([]))->with(['coverPhoto', 'developer', 'location']),
-                'developer_unit' => DeveloperUnit::query()->availability(['available', 'reserved', 'sold'])->with(['block', 'entrance', 'coverPhoto']),
+                'developer_unit' => DeveloperUnit::query()->availability(['available', 'reserved', 'sold'])->with(['block', 'entrance', 'coverPhoto', 'layout']),
                 'property' => Property::query()->publicSearchable(),
                 default => abort(422),
             };

@@ -20,6 +20,7 @@ final class PublicInventory
             if ($building->relationLoaded($relation)) {
                 if ($relation === 'developer' && $building->developer?->moderation_status !== 'approved') {
                     $result['developer'] = null;
+
                     continue;
                 }
                 $result[$relation] = $building->$relation?->only(match ($relation) {
@@ -59,6 +60,10 @@ final class PublicInventory
         $result['floors_total'] = $result['entrance']['residential_floor_to'] ?? null;
         $result['cover_url'] = $unit->relationLoaded('coverPhoto') ? $this->photo($unit->coverPhoto)['url'] ?? null : null;
         $result['cover_sources'] = $unit->relationLoaded('coverPhoto') && $unit->coverPhoto ? $this->media->sources($unit->coverPhoto) : [];
+        if (! $result['cover_url'] && $unit->relationLoaded('layout') && $unit->layout) {
+            $result['cover_url'] = $this->media->url($unit->layout);
+            $result['cover_sources'] = $this->media->sources($unit->layout);
+        }
         if ($detail) {
             $result['description'] = $unit->description;
             $result['photos'] = $unit->photos->map(fn ($photo) => $this->photo($photo));
