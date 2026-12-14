@@ -33,6 +33,7 @@ final class PublicInventory
         $result['cover_url'] = $building->relationLoaded('coverPhoto') ? $this->photo($building->coverPhoto)['url'] ?? null : null;
         $result['cover_sources'] = $building->relationLoaded('coverPhoto') && $building->coverPhoto ? $this->media->sources($building->coverPhoto) : [];
         if ($detail) {
+            $result['room_previews'] = $this->roomPreviews($building);
             $result['description'] = $building->description;
             $result['photos'] = $building->photos->map(fn ($photo) => $this->photo($photo));
             $result['features'] = $building->features->map(fn ($feature) => $feature->only(['id', 'name', 'slug', 'icon']));
@@ -42,6 +43,31 @@ final class PublicInventory
         }
 
         return $result;
+    }
+
+    /** Aggregate the complete public inventory, independent of the paginated preview. */
+    private function roomPreviews(NewBuilding $building): array
+    {
+        $rooms = InventoryQuery::ROOMS_SQL;
+        $groups = $building->units()->available()
+            ->whereRaw($rooms.' IS NOT NULL')
+            ->selectRaw($rooms.' AS rooms, COUNT(*) AS offers_count, MIN(area) AS area_from,
+                MIN(CASE WHEN total_price > 0 THEN total_price END) AS price_from,
+                MIN(CASE WHEN layout_id IN (SELECT id FROM unit_layouts WHERE new_building_id = ? AND image_path IS NOT NULL) THEN layout_id END) AS example_id', [$building->id])
+            ->groupByRaw($rooms)->orderBy('rooms')->get();
+        $layouts = $building->layouts()->whereIn('id', $groups->pluck('example_id')->filter())->get()->keyBy('id');
+
+        return $groups->map(function ($row) use ($layouts) {
+            $layout = $layouts->get($row->example_id);
+
+            return [
+                'rooms' => (int) $row->rooms,
+                'offers_count' => (int) $row->offers_count,
+                'area_from' => $row->area_from,
+                'price_from' => $row->price_from,
+                'image_url' => $layout ? $this->media->url($layout) : null,
+            ];
+        })->all();
     }
 
     public function unit(DeveloperUnit $unit, bool $detail = false): array
