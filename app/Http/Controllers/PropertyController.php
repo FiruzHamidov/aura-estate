@@ -3061,6 +3061,7 @@ class PropertyController extends Controller
         if (Schema::hasColumn('properties', 'publication_status')) {
             $this->moderation->withdrawListing($property, $actor, PropertyModerationService::PUBLICATION_ARCHIVED);
         } else {
+            abort_unless($this->moderationAccess->canArchiveListing($actor, $property), 403, 'Удаление объявления запрещено');
             $property->update(['moderation_status' => 'deleted']);
         }
 

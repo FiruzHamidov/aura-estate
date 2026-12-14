@@ -706,6 +706,9 @@ final class PropertyModerationService
 
         return DB::transaction(function () use ($property, $actor, $target, $expectedVersion): Property {
             [$actor, $locked] = app(\App\Services\GroupAccess\PropertyWriteLock::class)->acquire($actor, $property);
+            if ($target === self::PUBLICATION_ARCHIVED) {
+                abort_unless($this->access->canArchiveListing($actor, $locked), 403, 'Удаление объявления запрещено');
+            }
             abort_if($expectedVersion !== null && (int) $locked->moderation_version !== $expectedVersion, 409, 'MODERATION_VERSION_CONFLICT');
             if ($target === self::PUBLICATION_DRAFT) $this->assertCanPublish($locked);
             $locked->forceFill([
