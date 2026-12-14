@@ -159,6 +159,7 @@ class ResidentialMediaTest extends TestCase
         $this->postJson($url.'/'.$plan['id'].'/image', ['version' => 1, 'file' => UploadedFile::fake()->image('floor.png', 900, 600)])->assertOk()->assertJsonPath('version', 2);
         $public = '/api/new-buildings/'.$building->id.'/units/'.$unit->id.'/floor-plan';
         $response = $this->getJson($public)->assertOk()->assertJsonCount(1, 'data.unit_regions')->assertJsonPath('data.unit_regions.0.unit_id', $unit->id);
+        $response->assertJsonPath('data.floor', 2)->assertJsonPath('data.selected_unit_id', $unit->id);
         $response->assertJsonPath('data.unit_regions.0.number', 'A-102')->assertJsonPath('data.unit_regions.0.name', 'Unit');
         $this->assertStringNotContainsString('Private draft name', $response->getContent());
         $this->get($response->json('data.image_url'))->assertOk();
@@ -167,6 +168,22 @@ class ResidentialMediaTest extends TestCase
         $this->getJson('/api/new-buildings/'.$other->id.'/units/'.$unit->id.'/floor-plan')->assertNotFound();
         $this->postJson($url.'/'.$plan['id'].'/image', ['version' => 1, 'file' => UploadedFile::fake()->image('stale.png')])->assertConflict();
         $this->postJson($url.'/'.$plan['id'].'/image', ['version' => 2, 'file' => UploadedFile::fake()->image('new.png')])->assertOk()->assertJsonPath('unit_regions', []);
+    }
+
+    public function test_room_previews_cover_all_available_units_without_leaking_drafts(): void
+    {
+        $building = $this->building($this->actor());
+        $layout = $building->layouts()->create(['code' => 'L1', 'rooms' => 2, 'image_path' => 'plan.jpg']);
+        $values = ['name' => 'Lot', 'rooms' => 2, 'area' => 60, 'total_price' => 350000, 'publication_status' => 'published', 'availability_status' => 'available'];
+        for ($i = 0; $i < 21; $i++) {
+            $building->units()->create([...$values, 'layout_id' => $layout->id]);
+        }
+        $building->units()->create([...$values, 'publication_status' => 'draft', 'total_price' => 1]);
+        $building->units()->create([...$values, 'availability_status' => 'sold', 'rooms' => 3]);
+        $this->getJson('/api/new-buildings/'.$building->id.'?inventory=paginated')->assertOk()
+            ->assertJsonCount(1, 'data.room_previews')->assertJsonPath('data.room_previews.0.offers_count', 21)
+            ->assertJsonPath('data.room_previews.0.price_from', fn ($price) => (float) $price === 350000.0)
+            ->assertJsonPath('data.room_previews.0.image_url', fn ($url) => is_string($url) && $url !== '');
     }
 
     public function test_masterplan_regions_reject_foreign_blocks_and_svg_payloads_and_hide_archived_blocks(): void
