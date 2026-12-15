@@ -20,9 +20,22 @@ final class OwnerCallService
 
     public function eligible(Property $property): bool
     {
-        return $property->moderation_status === 'approved' && ! $property->sold_at
-            && ! in_array($property->deal_status, ['sold', 'rented', 'closed'], true)
-            && (bool) ($property->agent_id ?: $property->created_by);
+        if ($property->moderation_status !== Property::PUBLIC_MODERATION_STATUS
+            || $property->sold_at !== null || ! ($property->agent_id ?: $property->created_by)) {
+            return false;
+        }
+
+        // Older catalogues have no publication column. A partial select on a modern
+        // catalogue must not be treated as an approved legacy listing.
+        if ($property->publication_status !== 'published') {
+            return ! Schema::hasColumn('properties', 'publication_status')
+                && in_array($property->deal_status, [null, 'available'], true)
+                && ($property->status_id === null || $property->status()->whereIn('slug', ['available', 'active'])->exists());
+        }
+
+        // A legacy sale, rental or reservation can coexist with approved + published.
+        return $property->deal_status === 'available'
+            && ($property->status_id === null || $property->status()->where('slug', 'available')->exists());
     }
 
     /** Existing listings receive a full first interval when control is introduced. */

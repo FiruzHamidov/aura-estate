@@ -60,10 +60,28 @@ class OwnerCallControlTest extends TestCase
             $t->unsignedBigInteger('branch_id')->nullable();
             $t->unsignedBigInteger('branch_group_id')->nullable();
             $t->string('moderation_status')->default('approved');
-            $t->string('deal_status')->nullable();
+            $t->string('publication_status')->nullable()->default('published');
+            $t->unsignedBigInteger('status_id')->nullable();
+            $t->string('deal_status')->nullable()->default('available');
             $t->timestamp('sold_at')->nullable();
             $t->integer('moderation_version')->default(0);
             $t->timestamps();
+        });
+        Schema::create('property_statuses', function (Blueprint $t) {
+            $t->id();
+            $t->string('slug');
+        });
+        Schema::create('property_moderation_cases', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('property_id');
+            $t->string('status');
+            $t->boolean('blocking');
+        });
+        Schema::create('property_duplicate_candidates', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('moderation_case_id');
+            $t->string('decision');
+            $t->timestamp('reversed_at')->nullable();
         });
         DB::table('branch_groups')->insert([['id' => 1, 'branch_id' => 1], ['id' => 2, 'branch_id' => 2]]);
         (require database_path('migrations/2026_12_02_140000_create_property_owner_calls.php'))->up();
@@ -86,7 +104,7 @@ class OwnerCallControlTest extends TestCase
     {
         $p = Property::forceCreate(['title' => 'Test', 'agent_id' => $agent->id, 'created_by' => $agent->id,
             'branch_id' => $agent->branch_id, 'branch_group_id' => $agent->branch_group_id, 'moderation_status' => 'approved']);
-        app(OwnerCallService::class)->sync($p);
+        app(OwnerCallService::class)->sync($p->refresh());
 
         return $p;
     }
@@ -95,6 +113,70 @@ class OwnerCallControlTest extends TestCase
     {
         return app(OwnerCallService::class)->record($a, $p, ['request_id' => $id ?? (string) Str::uuid(),
             'responsible_agent_id' => $p->agent_id, 'outcome' => $outcome, 'note' => 'Владелец подтвердил актуальность']);
+    }
+
+    public function test_only_published_available_listings_transfer_even_with_stale_controls(): void
+    {
+        $owner = $this->agent();
+        $this->agent();
+        foreach (['available', 'sold', 'rented', 'reserved'] as $slug) {
+            DB::table('property_statuses')->insert(['slug' => $slug]);
+        }
+        $transfer = app(OwnerCallTransferService::class);
+        foreach ([
+            ['status_id' => 2], ['status_id' => 3], ['status_id' => 4], ['status_id' => 999],
+            ['publication_status' => 'archived'], ['publication_status' => 'pending'],
+            ['publication_status' => null], ['moderation_status' => 'deposit'],
+            ['deal_status' => 'sold_by_owner'], ['deal_status' => 'client_denied'],
+            ['deal_status' => 'rented'], ['sold_at' => now()],
+        ] as $change) {
+            $property = $this->property($owner);
+            $this->travel(13)->days();
+            Property::whereKey($property->id)->update($change);
+            $this->assertFalse($transfer->transfer($property->id), json_encode($change));
+            $this->assertDatabaseHas('property_call_controls', ['property_id' => $property->id, 'active' => false]);
+            $this->assertSame($owner->id, $property->fresh()->agent_id);
+        }
+        $this->assertDatabaseCount('property_call_transfers', 0);
+        $this->assertDatabaseCount('property_call_violations', 0);
+        $available = $this->property($owner);
+        Property::whereKey($available->id)->update(['status_id' => 1]);
+        $this->travel(13)->days();
+        $this->assertTrue($transfer->transfer($available->id));
+    }
+
+    public function test_scheduler_drops_legacy_sold_listing_without_penalty_and_restarts_after_reopening(): void
+    {
+        $owner = $this->agent();
+        $this->agent();
+        $property = $this->property($owner);
+        $sold = DB::table('property_statuses')->insertGetId(['slug' => 'sold']);
+        Property::whereKey($property->id)->update(['status_id' => $sold]);
+        $this->travel(14)->days();
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->assertDatabaseHas('property_call_controls', ['property_id' => $property->id, 'active' => false]);
+        $this->assertDatabaseCount('property_call_transfers', 0);
+        $this->assertDatabaseCount('property_call_violations', 0);
+        $this->assertDatabaseCount('property_call_notices', 0);
+
+        Property::whereKey($property->id)->update(['status_id' => null]);
+        $this->artisan('properties:process-owner-calls')->assertSuccessful();
+        $this->assertDatabaseHas('property_call_controls', [
+            'property_id' => $property->id, 'active' => true, 'due_at' => now()->addDays(10),
+        ]);
+        $this->assertSame($owner->id, $property->fresh()->agent_id);
+    }
+
+    public function test_blocking_review_prevents_an_overdue_transfer(): void
+    {
+        $property = $this->property($this->agent());
+        $this->agent();
+        $this->travel(13)->days();
+        DB::table('property_moderation_cases')->insert([
+            'property_id' => $property->id, 'status' => 'open', 'blocking' => true,
+        ]);
+        $this->assertFalse(app(OwnerCallTransferService::class)->transfer($property->id));
+        $this->assertDatabaseCount('property_call_transfers', 0);
     }
 
     public function test_turns_red_at_ten_days_and_transfers_only_after_three_more_days(): void
