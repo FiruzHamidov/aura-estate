@@ -45,6 +45,13 @@ final class OwnerCallTransferService
                 || now()->lt($this->calls->transferAt($state))) {
                 return false;
             }
+            // Recheck catalogue visibility under the property lock, including blocking
+            // reviews and confirmed duplicates, even for a previously active control.
+            if ($property->publication_status !== 'published'
+                || ! Property::query()->whereKey($propertyId)->publicSearchable()
+                    ->lockForUpdate()->first(['properties.id'])) {
+                return false;
+            }
             $this->calls->recordViolation($property);
             // Do not bounce an unanswered object back to a previous owner in this
             // transfer chain. A successful conversation starts a new chain.
