@@ -8,7 +8,7 @@ return [
     'queue' => 'property-duplicates',
     'ai' => [
         'enabled' => env('PROPERTY_DUPLICATE_AI_ENABLED', false),
-        // Image comparisons use a dedicated encrypted connection, never the chat relay.
+        // Use the chat relay with a separate vision model and budget.
         'model' => 'gpt-5.4-mini',
         'daily_limit' => (int) env('PROPERTY_DUPLICATE_AI_DAILY_LIMIT', 100),
         'budget_cents' => (int) env('PROPERTY_DUPLICATE_AI_BUDGET_CENTS', 500),
