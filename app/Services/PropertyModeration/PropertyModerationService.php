@@ -4,6 +4,7 @@ namespace App\Services\PropertyModeration;
 
 use App\Models\EmployeeTrustEvent;
 use App\Models\Property;
+use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
 use App\Models\PropertyDuplicateCandidate;
 use App\Models\PropertyModerationCase;
 use App\Models\PropertyModerationEvent;
@@ -162,7 +163,7 @@ final class PropertyModerationService
     /** @param Collection<int, array<string, mixed>> $duplicates */
     public function creationState(array $payload, Collection $duplicates, array $qualityWarnings = [], bool $requiresReview = false): array
     {
-        $published = ! $requiresReview && $duplicates->isEmpty() && $qualityWarnings === [];
+        $published = ! DuplicatePublicationGuard::enforce() && ! $requiresReview && $duplicates->isEmpty() && $qualityWarnings === [];
 
         if (! $this->workflowAvailable()) {
             return array_merge($payload, [
@@ -187,7 +188,8 @@ final class PropertyModerationService
             return;
         }
 
-        if (! $requiresReview && $duplicates->isEmpty() && $qualityWarnings === []) {
+        $this->checkDuplicates($property, $actor);
+        if (! DuplicatePublicationGuard::enforce() && ! $requiresReview && $duplicates->isEmpty() && $qualityWarnings === []) {
             $snapshot = $this->contentSnapshot($property);
             $property->forceFill(['approved_content_snapshot' => $snapshot])->saveQuietly();
             $this->event($property, null, 'property_auto_published', $actor, ['snapshot' => $snapshot]);
@@ -316,6 +318,7 @@ final class PropertyModerationService
         }
 
         return [
+            'duplicate_check' => (bool) array_intersect($dirty, array_diff(self::DUPLICATE_FIELDS, self::PRICE_FIELDS, ['currency'])),
             'cases' => $cases,
             'duplicates' => $duplicates,
             'withdraw_case_types' => $withdrawCaseTypes,
@@ -370,6 +373,9 @@ final class PropertyModerationService
             ], $this->approvedPricePayload($property->getAttributes())))->saveQuietly();
         }
 
+        if (($outcome['duplicate_check'] ?? false) || (DuplicatePublicationGuard::enforce() && $outcome['duplicates']->isNotEmpty())) {
+            $this->checkDuplicates($property, $actor);
+        }
         $updatedTypes = array_column($outcome['cases'], 'type');
         if ($outcome['event']) {
             foreach ($property->moderationCases()->open()->whereNotIn('type', $updatedTypes)->get() as $pendingCase) {
@@ -545,6 +551,7 @@ final class PropertyModerationService
                     'moderation_status' => Property::PUBLIC_MODERATION_STATUS,
                     'moderation_version' => (int) $property->moderation_version + 1,
                 ])->save();
+                $this->checkDuplicates($property, $actor);
             } else {
                 $property->forceFill([
                     'publication_status' => $property->requiresExplicitReopening() ? $property->publication_status : self::PUBLICATION_REJECTED,
@@ -575,9 +582,11 @@ final class PropertyModerationService
             $lockedCase = PropertyModerationCase::query()->lockForUpdate()->findOrFail($case->id);
             abort_unless($lockedCase->status === PropertyModerationCase::STATUS_OPEN, 409, 'MODERATION_CASE_NOT_OPEN');
             abort_if($lockedCase->version !== $expectedVersion, 409, 'MODERATION_VERSION_CONFLICT');
+            abort_if($lockedCase->type === PropertyModerationCase::TYPE_DUPLICATE
+                || $lockedCase->parentCase?->type === PropertyModerationCase::TYPE_DUPLICATE, 403, 'DUPLICATE_BREAK_GLASS_FORBIDDEN');
             $this->assertCanPublish($property);
             abort_if($this->hasConfirmedDuplicate($property), 409, 'DUPLICATE_BLOCK_ACTIVE');
-            abort_if($lockedCase->type === PropertyModerationCase::TYPE_DUPLICATE && $lockedCase->duplicateCandidates()->where('decision', PropertyDuplicateCandidate::DECISION_PENDING)->exists(), 409, 'DUPLICATE_REVIEW_REQUIRED');
+
 
             $lockedCase->update([
                 'status' => PropertyModerationCase::STATUS_APPROVED,
@@ -636,6 +645,7 @@ final class PropertyModerationService
                 ])->save();
             }
 
+            if ($snapshot !== []) $this->checkDuplicates($locked, $actor);
             $this->event($locked, null, 'moderation_changes_withdrawn', $actor, ['restored' => $snapshot !== []]);
 
             return $locked->fresh();
@@ -661,13 +671,14 @@ final class PropertyModerationService
                 $locked->forceFill(['moderation_version' => (int) $locked->moderation_version + 1, 'publication_status' => self::PUBLICATION_PENDING, 'moderation_status' => 'pending'])->save();
 
                 $this->suspendPromotions($locked, $actor);
+                $this->checkDuplicates($locked, $actor);
 
                 return $locked->fresh();
             }
 
             $duplicates = $this->duplicates->find($locked->getAttributes(), (int) $locked->id);
             $hasApprovedSnapshot = (array) $locked->approved_content_snapshot !== [];
-            $requiresReview = $duplicates->isNotEmpty() || $qualityWarnings !== [] || $hasApprovedSnapshot;
+            $requiresReview = DuplicatePublicationGuard::enforce() || $duplicates->isNotEmpty() || $qualityWarnings !== [] || $hasApprovedSnapshot;
             if ($requiresReview) {
                 $this->suspendPromotions($locked, $actor);
                 $locked->forceFill([
@@ -693,6 +704,7 @@ final class PropertyModerationService
                     'moderation_version' => (int) $locked->moderation_version + 1,
                 ], $this->approvedPricePayload($locked->getAttributes())))->save();
             }
+            $this->checkDuplicates($locked, $actor);
             $this->event($locked, null, $requiresReview ? 'property_submitted_to_moderation' : 'property_auto_published', $actor);
 
             return $locked->fresh();
@@ -848,6 +860,7 @@ final class PropertyModerationService
         return DB::transaction(function () use ($property, $original, $actor, $version): Property {
             [$actor, $property] = app(\App\Services\GroupAccess\PropertyWriteLock::class)
                 ->acquire($actor, $property, [], [$original->id]);
+            abort_unless($this->access->duplicateAdmin($actor), 403, 'DUPLICATE_ADMIN_REQUIRED');
             abort_unless($this->access->canModerate($actor, $property)
                 && $this->access->canModerate($actor, $original->fresh()), 403, 'FORBIDDEN_ACTION');
             abort_if((int) $property->moderation_version !== $version, 409, 'MODERATION_VERSION_CONFLICT');
@@ -963,6 +976,9 @@ final class PropertyModerationService
             $case = PropertyModerationCase::query()->lockForUpdate()->findOrFail($case->id);
             $case->setRelation('property', $property);
             abort_unless($this->access->canEdit($actor, $case->property), 403, 'Доступ запрещён');
+            abort_if($case->type === PropertyModerationCase::TYPE_DUPLICATE
+                && ! $actor->hasPermission('properties.duplicates.appeal'), 403, 'DUPLICATE_APPEAL_FORBIDDEN');
+            abort_if($case->type === PropertyModerationCase::TYPE_APPEAL, 409, 'CASE_NOT_APPEALABLE');
             abort_unless(in_array($case->status, [PropertyModerationCase::STATUS_REJECTED, PropertyModerationCase::STATUS_MERGED], true), 409, 'CASE_NOT_APPEALABLE');
             abort_if((int) $case->version !== $expectedVersion, 409, 'MODERATION_VERSION_CONFLICT');
             abort_if(PropertyModerationCase::query()
@@ -998,6 +1014,7 @@ final class PropertyModerationService
         return DB::transaction(function () use ($candidate, $actor, $comment, $expectedVersion): Property {
             [$actor, $property] = app(\App\Services\GroupAccess\PropertyWriteLock::class)->acquire($actor, (int) $candidate->moderationCase()->value('property_id'), [], [$candidate->candidate_property_id]);
             $case = PropertyModerationCase::query()->lockForUpdate()->findOrFail($candidate->moderation_case_id);
+            abort_unless($this->access->duplicateAdmin($actor, 'merge'), 403, 'DUPLICATE_ADMIN_REQUIRED');
             $candidate = PropertyDuplicateCandidate::query()->lockForUpdate()->findOrFail($candidate->id);
             if ($actor->usesAssignedGroupScope()) {
                 $target = Property::query()->lockForUpdate()->findOrFail($candidate->candidate_property_id);
@@ -1144,11 +1161,87 @@ final class PropertyModerationService
                     ['changed:'.($details['action'] ?? 'photos')]
                 );
             }
+            if (($details['action'] ?? '') !== 'photos_reordered') $this->checkDuplicates($locked, $actor);
             $this->event($locked, $mediaCase ?? null, 'property_media_changed', $actor, array_merge($details, [
                 'baseline_snapshot' => $baseline,
                 'proposed_snapshot' => $proposed,
             ]));
         });
+    }
+
+    private function checkDuplicates(Property $property, User $actor): void
+    {
+        if (! DuplicatePublicationGuard::enabled() || ! in_array($property->publication_status, ['pending', 'published'], true)
+            || $property->duplicate_of_property_id || $property->requiresExplicitReopening()
+            || ($property->deal_status ?? 'available') !== 'available' || $property->moderation_status === 'deposit') return;
+
+        // Use DB-normalized decimals and the actual photo list for idempotency.
+        $property->refresh();
+
+        $case = null;
+        if (DuplicatePublicationGuard::enforce()) {
+            if ($property->publication_status === 'published') {
+                $property->forceFill(['publication_status' => 'pending', 'moderation_status' => 'pending'])->save();
+            }
+            $case = $this->upsertOpenCase($property, PropertyModerationCase::TYPE_DUPLICATE, $actor,
+                $property->approved_content_snapshot, $this->contentSnapshot($property), ['automatic_duplicate_check']);
+        }
+        DuplicatePublicationGuard::schedule($property, $case);
+    }
+
+    /** Called only inside the worker transaction with source, candidate and case locked. */
+    public function finishAutomaticReview(Property $property, PropertyModerationCase $case, string $decision, array $pairs, int $checkId): void
+    {
+        $comment = match ($decision) {
+            'duplicate' => 'Система обнаружила повторное объявление.',
+            'unique' => 'Автоматическая проверка завершена. Дубли не обнаружены.',
+            'failed' => 'Не удалось завершить проверку. Требуется проверка администратора.',
+            default => 'Уточните номер квартиры в адресе или добавьте фотографии интерьера.',
+        };
+        if ($decision !== 'unique') $this->suspendPromotions($property);
+        if ($decision !== 'failed') {
+            $case->duplicateCandidates()->where('decision', 'pending')->whereNotIn('candidate_property_id',array_column($pairs,'id'))
+                ->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => 'После уточнения данных совпадение не найдено']);
+        }
+        foreach ($pairs as $pair) {
+            $candidate = $case->duplicateCandidates()->firstOrCreate(['candidate_property_id' => $pair['id']], [
+                'score' => min(100, $pair['score']), 'signals' => $pair['signals'], 'candidate_snapshot' => $pair,
+            ]);
+            if (!$candidate->decided_by && $candidate->decision === 'not_duplicate' && $pair['decision'] !== 'different') {
+                $candidate->update(['decision'=>'pending','decided_at'=>null,'comment'=>null,'candidate_snapshot'=>$pair,'signals'=>$pair['signals']]);
+            }
+            if ($pair['decision'] === 'different' && $candidate->decision === 'pending') {
+                $candidate->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => 'Автоматическая проверка']);
+            }
+        }
+        $event = 'duplicate_clarification_required';
+        if ($decision === 'duplicate') {
+            $target = collect($pairs)->firstWhere('decision', 'duplicate')['id'];
+            $candidate = $case->duplicateCandidates()->where('candidate_property_id', $target)->firstOrFail();
+            if ($candidate->decision !== 'pending') throw new \LogicException('Candidate already decided');
+            $candidate->update(['decision' => 'confirmed_duplicate', 'decided_at' => now(), 'comment' => $comment]);
+            // Do not delete, reassign, merge or penalize an employee on a machine decision.
+            $property->forceFill(['publication_status' => 'archived', 'moderation_status' => 'rejected', 'duplicate_of_property_id' => $target]);
+            $case->update(['status' => 'rejected', 'blocking' => false, 'decided_at' => now(), 'decision_comment' => $comment, 'version' => $case->version + 1]);
+            $event = 'duplicate_confirmed';
+        } elseif ($decision === 'unique') {
+            $case->duplicateCandidates()->where('decision', 'pending')->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => $comment]);
+            $case->update(['status' => 'approved', 'blocking' => false, 'decided_at' => now(), 'decision_comment' => $comment, 'version' => $case->version + 1]);
+            if (! $this->hasOpenBlockingCases($property) && ! $this->hasConfirmedDuplicate($property)) {
+                $this->assertCanPublish($property);
+                $property->forceFill(array_merge([
+                    'publication_status' => 'published', 'moderation_status' => Property::PUBLIC_MODERATION_STATUS,
+                    'approved_content_snapshot' => $this->contentSnapshot($property),
+                ], $this->approvedPricePayload($property->getAttributes())));
+            }
+            $event = 'duplicate_check_passed';
+        } else {
+            $case->update(['decision_comment' => $comment, 'version' => $case->version + 1]);
+            if ($decision === 'failed') $event = 'duplicate_check_failed';
+        }
+        $property->moderation_version++;
+        $property->save();
+        $this->event($property, $case, $event, null, ['check_id' => $checkId, 'decision' => $decision, 'source' => 'system']);
     }
 
     private function assertCanPublish(Property $property, bool $duplicateAppeal = false): void
@@ -1765,7 +1858,7 @@ final class PropertyModerationService
                     $contentChanged = true;
                 }
             }
-            $needsReview = $duplicates->isNotEmpty() || $warnings !== [] || $contentChanged || (float) $locked->price <= 0;
+            $needsReview = DuplicatePublicationGuard::enforce() || $duplicates->isNotEmpty() || $warnings !== [] || $contentChanged || (float) $locked->price <= 0;
             $locked->forceFill([
                 'agent_id' => $responsible->id,
                 'deal_status' => 'available',
@@ -1793,6 +1886,7 @@ final class PropertyModerationService
                 'property_id' => $locked->id, 'user_id' => $actor->id, 'action' => 'listing_reopened',
                 'comment' => $reason, 'changes' => $changes,
             ]);
+            $this->checkDuplicates($locked, $actor);
             $this->event($locked, null, 'listing_reopened', $actor, ['reason' => $reason, 'previous_deal' => $changes, 'requires_review' => $needsReview]);
 
             return $locked->fresh();

@@ -165,6 +165,14 @@ final class PropertyModerationAccess
         });
     }
 
+    public function duplicateAdmin(User $user, string $ability = 'resolve'): bool
+    {
+        return in_array($user->role?->slug, ['admin', 'superadmin'], true)
+            && ! $user->usesAssignedGroupScope()
+            && $user->hasPermission('properties.moderate')
+            && $user->hasPermission('properties.duplicates.'.$ability);
+    }
+
     public function canDecideCase(User $user, PropertyModerationCase $case): bool
     {
         return $this->decisionBlockReason($user, $case) === null;
@@ -175,6 +183,16 @@ final class PropertyModerationAccess
         $case->loadMissing(['property', 'parentCase']);
         if (! $this->canModerate($user, $case->property)) {
             return 'outside_moderation_scope';
+        }
+
+        if (($case->type === PropertyModerationCase::TYPE_DUPLICATE && ! $this->duplicateAdmin($user))
+            || ($case->type === PropertyModerationCase::TYPE_APPEAL && $case->parentCase?->type === PropertyModerationCase::TYPE_DUPLICATE
+                && ! $this->duplicateAdmin($user, 'override'))) {
+            return 'duplicate_admin_required';
+        }
+
+        if ($case->type === PropertyModerationCase::TYPE_DUPLICATE && \App\Services\PropertyDuplicate\DuplicatePublicationGuard::running($case)) {
+            return 'duplicate_check_running';
         }
 
         if ($case->escalated_at && ($user->usesAssignedGroupScope() || ! $user->hasPermission('properties.manage_all'))) {
@@ -258,13 +276,15 @@ final class PropertyModerationAccess
                 && ! $openCases->contains(fn (PropertyModerationCase $case) => $case->type === PropertyModerationCase::TYPE_DUPLICATE
                     && $case->duplicateCandidates->contains('decision', PropertyDuplicateCandidate::DECISION_PENDING)
                 ),
-            'can_mark_duplicate' => $canModerate
+            'can_merge_duplicate' => $canModerate && $this->duplicateAdmin($user, 'merge') && $this->duplicateAdmin($user),
+            'can_mark_duplicate' => $canModerate && $this->duplicateAdmin($user)
+                && !$openCases->contains(fn ($case) => $case->type === PropertyModerationCase::TYPE_DUPLICATE && ! $decidableCases->contains($case))
                 && in_array($property->publication_status, ['published', 'pending'], true)
                 && ! $property->needsReopening()
                 && ! $openCases->contains(fn ($case) => $case->escalated_at && ! $decidableCases->contains($case))
                 && ! $openCases->contains('type', PropertyModerationCase::TYPE_APPEAL),
             'can_resolve_duplicate' => $decidableCases->contains('type', PropertyModerationCase::TYPE_DUPLICATE),
-            'can_appeal' => $canEdit && Schema::hasTable('property_moderation_cases') && $property->moderationCases()
+            'can_appeal' => $canEdit && (! $property->duplicate_of_property_id || $user->hasPermission('properties.duplicates.appeal')) && Schema::hasTable('property_moderation_cases') && $property->moderationCases()
                 ->whereIn('status', [PropertyModerationCase::STATUS_REJECTED, PropertyModerationCase::STATUS_MERGED])
                 ->exists(),
             'can_resolve_appeal' => $decidableCases->contains('type', PropertyModerationCase::TYPE_APPEAL),
@@ -272,7 +292,7 @@ final class PropertyModerationAccess
             'can_transfer' => $this->canTransfer($user, $property),
             'can_manage_deal' => $this->canManageDeal($user, $property),
             'can_assign_deal_users' => $this->canManageDeal($user, $property) && $user->hasPermission('properties.deal.assign_users'),
-            'can_reopen_listing' => $canModerate && $property->needsReopening(),
+            'can_reopen_listing' => $canModerate && ! $property->duplicate_of_property_id && $property->needsReopening(),
             'can_withdraw_promotion_request' => $this->canRequestPromotion($user, $property),
             'can_revoke_promotion' => $this->canManagePromotion($user, $property),
             'can_reject_promotion' => $this->canManagePromotion($user, $property) && $requestedPromotions->isNotEmpty(),

@@ -1,0 +1,59 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Models\Property;
+use App\Models\PropertyModerationCase;
+use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
+use App\Services\PropertyModeration\PropertyModerationService;
+use Illuminate\Support\Facades\DB;
+
+final class FinalizePropertyDuplicateCheck
+{
+    public function stale(object $row): void
+    {
+        DB::table('property_duplicate_checks')->where('id', $row->id)->whereIn('status', ['queued', 'processing'])
+            ->update(['status' => 'superseded', 'completed_at' => now(), 'updated_at' => now()]);
+    }
+
+    public function handle(object $row, string $decision, array $pairs): void
+    {
+        DB::transaction(function () use ($row, $decision, $pairs) {
+            $properties = Property::whereIn('id', [$row->property_id, ...array_column($pairs, 'id')])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $source = $properties->get($row->property_id);
+            $case = $row->moderation_case_id ? PropertyModerationCase::lockForUpdate()->find($row->moderation_case_id) : null;
+            $latest = DB::table('property_duplicate_checks')->where('property_id', $row->property_id)->where('mode', $row->mode)->latest('id')->lockForUpdate()->first();
+            if (! $latest || $latest->id != $row->id || ! in_array($latest->status, ['processing', 'queued']) || ! $source ||
+                $row->input_hash !== DuplicatePublicationGuard::input($source)) {
+                $this->stale($row);
+
+                return;
+            }
+            if ($row->mode === 'enforce') {
+                if (! DuplicatePublicationGuard::enforce() || ! $case || $case->property_id != $source->id || $case->type !== 'duplicate_review' ||
+                    ! $case->blocking || $case->status !== 'open' || $source->publication_status !== 'pending' || $source->requiresExplicitReopening()
+                    || ($source->deal_status ?? 'available') !== 'available' || $source->moderation_status === 'deposit' || $source->duplicate_of_property_id) {
+                    $this->stale($row);
+
+                    return;
+                }
+                foreach ($pairs as $pair) {
+                    $target = $properties->get($pair['id']);
+                    if (! $target || DuplicatePublicationGuard::input($target) !== $pair['input_hash'] ||
+                        ($pair['decision'] === 'duplicate' && (! Property::publicSearchable()->whereKey($target->id)->exists() || $target->duplicate_of_property_id))) {
+                        $this->stale($row);
+                        DuplicatePublicationGuard::schedule($source, $case, true);
+
+                        return;
+                    }
+                }
+                app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id);
+            }
+            $confidence = collect($pairs)->where('decision', $decision)->max('ai.confidence');
+            DB::table('property_duplicate_checks')->where('id', $row->id)->update([
+                'status' => $decision === 'failed' ? 'failed' : 'completed', 'decision' => $decision, 'confidence' => $confidence,
+                'evidence' => json_encode($pairs, JSON_THROW_ON_ERROR), 'updated_at' => now(), 'completed_at' => now(),
+            ]);
+        }, 3);
+    }
+}
