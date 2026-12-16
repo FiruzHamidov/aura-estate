@@ -63,6 +63,12 @@ final class PropertyModerationController extends Controller
         $data = $request->validate(['type' => 'nullable|in:initial_review,price_increase,duplicate_review,content_review,appeal', 'per_page' => 'nullable|integer|min:1|max:100']);
         $query = PropertyModerationCase::query()->open()->with(['property.photos', 'parentCase', 'submitter.role', 'duplicateCandidates.candidateProperty.photos'])->oldest('submitted_at');
         $query->whereHas('property', fn ($properties) => $this->access->scopeModeratable($properties, $user));
+        if (! $this->access->duplicateAdmin($user)) {
+            $query->where('type', '!=', PropertyModerationCase::TYPE_DUPLICATE);
+        }
+        if (! $this->access->duplicateAdmin($user, 'override')) {
+            $query->whereDoesntHave('parentCase', fn ($parent) => $parent->where('type', PropertyModerationCase::TYPE_DUPLICATE));
+        }
         $query->when($data['type'] ?? null, fn ($cases, $type) => $cases->where('type', $type));
 
         $page = $query->paginate($data['per_page'] ?? 25);

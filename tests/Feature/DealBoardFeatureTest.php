@@ -973,7 +973,7 @@ class DealBoardFeatureTest extends TestCase
         $this->assertNotSame($first->source_event_uuid, $latest->source_event_uuid);
     }
 
-    public function test_rop_with_multiple_groups_can_confirm_duplicate_with_control_card_in_property_group(): void
+    public function test_rop_with_multiple_groups_cannot_confirm_duplicate_with_control_card_in_property_group(): void
     {
         (require database_path('migrations/2026_09_04_100000_add_property_moderation_workflow.php'))->up();
         $branch = Branch::create(['name' => 'Branch A']);
@@ -1000,16 +1000,20 @@ class DealBoardFeatureTest extends TestCase
         $foreign = BranchGroup::create(['branch_id' => $branch->id, 'name' => 'Unmanaged team']);
         foreach ([$duplicate, $original] as $outside) {
             DB::table('properties')->where('id', $outside->id)->update(['branch_group_id' => $foreign->id]);
-            $this->postJson($url, $payload)->assertNotFound();
+            $this->postJson($url, $payload)->assertStatus($outside->is($duplicate) ? 404 : 403);
             $this->assertSame('pending', $candidate->fresh()->decision);
             $this->assertDatabaseCount('crm_deals', 0);
             DB::table('properties')->where('id', $outside->id)->update(['branch_group_id' => $second->id]);
         }
+        $this->postJson($url, $payload)->assertForbidden();
+        $this->assertDatabaseCount('crm_deals', 0);
+        $admin = $this->createUser(Role::create(['name' => 'Admin', 'slug' => 'admin']), $branch, 'Admin');
+        Sanctum::actingAs($admin);
         $this->postJson($url, $payload)->assertOk()->assertJsonPath('data.moderation_status', 'deleted');
         $control = Deal::where('primary_property_id', $duplicate->id)->sole();
         $this->assertEquals($second->id, $control->branch_group_id);
         $this->assertEquals($branch->id, $control->branch_id);
-        $this->assertEquals($rop->id, $control->created_by);
+        $this->assertEquals($admin->id, $control->created_by);
         $this->assertSame('security_property_closure', $control->control_kind);
         $this->assertSame('approved', $original->fresh()->moderation_status);
         $this->assertSame('confirmed_duplicate', $candidate->fresh()->decision);

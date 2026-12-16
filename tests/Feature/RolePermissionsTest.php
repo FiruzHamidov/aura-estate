@@ -29,6 +29,23 @@ class RolePermissionsTest extends TestCase
         (require database_path('migrations/2026_10_10_000000_add_role_permissions.php'))->up();
     }
 
+    public function test_duplicate_migration_preserves_explicit_rights_without_granting_rop_override(): void
+    {
+        $rop = Role::where('slug', 'rop')->firstOrFail();
+        $admin = Role::where('slug', 'admin')->firstOrFail();
+        foreach ([$rop, $admin] as $role) {
+            $role->forceFill(['permissions' => ['properties.moderate', 'properties.edit']])->save();
+        }
+
+        (require database_path('migrations/2026_12_16_120000_create_property_duplicate_checks.php'))->up();
+        $this->assertEqualsCanonicalizing(['properties.moderate', 'properties.edit', 'properties.duplicates.view',
+            'properties.duplicates.appeal'], $rop->fresh()->permissions);
+        foreach (['resolve', 'override', 'merge', 'manage_settings'] as $ability) {
+            $this->assertContains('properties.duplicates.'.$ability, $admin->fresh()->permissions);
+        }
+        $this->assertDatabaseHas('role_permission_audits', ['role_id' => $rop->id, 'version' => $rop->fresh()->permissions_version]);
+    }
+
     public function test_security_history_migration_only_expands_security_and_audits_once(): void
     {
         $security = Role::where('slug', 'security')->firstOrFail();

@@ -448,10 +448,11 @@ class PropertyModerationWorkflowTest extends TestCase
 
     public function test_duplicate_confirmation_without_comment_deletes_only_duplicate_on_both_routes(): void
     {
-        [$agent, $rop] = $this->users();
-        $this->actingAs($rop);
+        [$agent, $admin] = $this->users();
+        $admin = $this->duplicateAdmin();
+        $this->actingAs($admin);
         foreach (['generic', 'property'] as $route) {
-            $original = $this->publishedProperty($rop);
+            $original = $this->publishedProperty($admin);
             $duplicate = $this->publishedProperty($agent);
             $case = PropertyModerationCase::create([
                 'property_id' => $duplicate->id, 'type' => PropertyModerationCase::TYPE_DUPLICATE,
@@ -479,9 +480,10 @@ class PropertyModerationWorkflowTest extends TestCase
 
     public function test_confirmed_duplicate_blocks_withdraw_and_publication(): void
     {
-        [$agent, $rop] = $this->users();
+        [$agent, $admin] = $this->users();
+        $admin = $this->duplicateAdmin();
         $service = $this->moderation();
-        $original = Property::create($this->propertyPayload($rop, ['publication_status' => 'published', 'moderation_status' => 'approved']));
+        $original = Property::create($this->propertyPayload($admin, ['publication_status' => 'published', 'moderation_status' => 'approved']));
         $duplicate = Property::create($this->propertyPayload($agent, ['publication_status' => 'pending']));
         $case = PropertyModerationCase::create([
             'property_id' => $duplicate->id,
@@ -498,7 +500,7 @@ class PropertyModerationWorkflowTest extends TestCase
             'score' => 99,
         ]);
 
-        $service->decideDuplicate($candidate, $rop, PropertyDuplicateCandidate::DECISION_CONFIRMED, 'Один владелец и адрес');
+        $service->decideDuplicate($candidate, $admin, PropertyDuplicateCandidate::DECISION_CONFIRMED, 'Один владелец и адрес');
         $this->assertSame('archived', $duplicate->fresh()->publication_status);
         $this->assertSame('deleted', $duplicate->fresh()->moderation_status);
         $this->assertSame($original->id, $duplicate->fresh()->duplicate_of_property_id);
@@ -509,7 +511,9 @@ class PropertyModerationWorkflowTest extends TestCase
 
     public function test_independent_positive_appeal_reverses_duplicate_block_and_trust_penalty(): void
     {
-        [$agent, $rop, $director] = $this->users();
+        [$agent, $admin, $director] = $this->users();
+        $admin = $this->duplicateAdmin();
+        $director = $this->duplicateAdmin('superadmin');
         $service = $this->moderation();
         $original = Property::create($this->propertyPayload($director, ['publication_status' => 'published', 'moderation_status' => 'approved']));
         $duplicate = Property::create($this->propertyPayload($agent, [
@@ -533,11 +537,11 @@ class PropertyModerationWorkflowTest extends TestCase
             'candidate_property_id' => $original->id,
             'score' => 99,
         ]);
-        $service->decideDuplicate($candidate, $rop, PropertyDuplicateCandidate::DECISION_CONFIRMED, 'Совпадение', 1);
+        $service->decideDuplicate($candidate, $admin, PropertyDuplicateCandidate::DECISION_CONFIRMED, 'Совпадение', 1);
         $appeal = $service->appeal($case->fresh(), $agent, 'Это разные квартиры', (int) $case->fresh()->version);
 
         $this->assertTrue(app(PropertyModerationAccess::class)->capabilities($director, $duplicate->fresh())['can_approve']);
-        $this->assertFalse(app(PropertyModerationAccess::class)->capabilities($rop, $duplicate->fresh())['can_approve']);
+        $this->assertFalse(app(PropertyModerationAccess::class)->capabilities($admin, $duplicate->fresh())['can_approve']);
 
         $resolved = $service->approveCase($appeal, $director, 'Апелляция подтверждена', 1);
 
@@ -687,7 +691,8 @@ class PropertyModerationWorkflowTest extends TestCase
             $table->timestamps();
         });
 
-        [$agent, $rop, $director] = $this->users();
+        [$agent, $admin, $director] = $this->users();
+        $admin = $this->duplicateAdmin();
         $canonical = Property::create($this->propertyPayload($director, ['publication_status' => 'published', 'moderation_status' => 'approved']));
         $duplicate = Property::create($this->propertyPayload($agent, ['publication_status' => 'pending']));
         $case = PropertyModerationCase::create([
@@ -706,8 +711,8 @@ class PropertyModerationWorkflowTest extends TestCase
         ]);
         DB::table('favorites')->insert([
             ['user_id' => $agent->id, 'property_id' => $duplicate->id, 'entity_type' => 'property', 'entity_id' => $duplicate->id, 'created_at' => now(), 'updated_at' => now()],
-            ['user_id' => $rop->id, 'property_id' => $duplicate->id, 'entity_type' => 'property', 'entity_id' => $duplicate->id, 'created_at' => now(), 'updated_at' => now()],
-            ['user_id' => $rop->id, 'property_id' => $canonical->id, 'entity_type' => 'property', 'entity_id' => $canonical->id, 'created_at' => now(), 'updated_at' => now()],
+            ['user_id' => $admin->id, 'property_id' => $duplicate->id, 'entity_type' => 'property', 'entity_id' => $duplicate->id, 'created_at' => now(), 'updated_at' => now()],
+            ['user_id' => $admin->id, 'property_id' => $canonical->id, 'entity_type' => 'property', 'entity_id' => $canonical->id, 'created_at' => now(), 'updated_at' => now()],
         ]);
         $selectionId = DB::table('selections')->insertGetId([
             'property_ids' => json_encode([$duplicate->id, $canonical->id]),
@@ -716,10 +721,10 @@ class PropertyModerationWorkflowTest extends TestCase
         ]);
 
         $service = $this->moderation();
-        $service->decideDuplicate($candidate, $rop, PropertyDuplicateCandidate::DECISION_CONFIRMED, 'Подтверждённый дубль', 1);
+        $service->decideDuplicate($candidate, $admin, PropertyDuplicateCandidate::DECISION_CONFIRMED, 'Подтверждённый дубль', 1);
         $merged = $service->mergeDuplicate(
             $candidate->fresh(),
-            $rop,
+            $admin,
             'Объединить с каноническим объектом',
             (int) $case->fresh()->version,
         );
@@ -1476,20 +1481,24 @@ class PropertyModerationWorkflowTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('caseDuplicateDecisions')]
-    public function test_rop_can_resolve_persisted_cross_group_match_on_own_listing(string $decision, string $publication): void
+    public function test_only_admin_can_resolve_persisted_cross_group_match_on_own_listing(string $decision, string $publication): void
     {
         [$source, $target, $case, $candidate] = $this->crossGroupDuplicateReview();
         $originalState = $target->fresh()->getAttributes();
         $card = $this->getJson("/api/properties/{$source->id}/duplicate-candidates")->assertOk()
-            ->assertJsonPath('cases.0.duplicate_candidates', [])->assertJsonPath('cases.0.can_decide', true);
-        $this->assertEquals(['id' => $candidate->id, 'candidate_property_id' => $target->id, 'score' => '90.00', 'decision' => 'pending'],
-            $card->json('cases.0.restricted_duplicate_candidates.0'));
+            ->assertJsonPath('cases.0.duplicate_candidates', [])->assertJsonPath('cases.0.can_decide', false)
+            ->assertJsonMissingPath('cases.0.restricted_duplicate_candidates');
+        $this->getJson('/api/property-moderation-cases')->assertOk()->assertJsonCount(0, 'data');
         $this->assertStringNotContainsString('900999888', $card->getContent());
         $this->assertStringNotContainsString('private-photo.jpg', $card->getContent());
         $payload = ['version' => 1, 'comment' => 'Проверено', 'decision' => $decision];
         $this->postJson("/api/property-duplicate-candidates/{$candidate->id}/merge", $payload)->assertNotFound();
         $this->postJson("/api/properties/{$source->id}/duplicates/{$candidate->id}/reject", $payload)->assertNotFound();
         $url = "/api/property-duplicate-candidates/{$candidate->id}/decision";
+        $this->postJson($url, $payload)->assertForbidden();
+        $this->assertSame('pending', $candidate->fresh()->decision);
+        $this->assertTrue($case->fresh()->blocking);
+        $this->actingAs($this->duplicateAdmin());
         $this->postJson($url, ['version' => 5] + $payload)->assertConflict();
         $this->postJson($url, $payload)->assertOk();
         $this->postJson($url, $payload)->assertConflict();
@@ -1504,7 +1513,7 @@ class PropertyModerationWorkflowTest extends TestCase
         return [['not_duplicate', 'published'], ['confirmed_duplicate', 'archived']];
     }
 
-    public function test_handoff_keeps_case_open_and_notifies_the_administrator_who_can_finish_it(): void
+    public function test_duplicate_is_already_in_admin_queue_without_rop_handoff(): void
     {
         [$source, $target, $case, $candidate, $rop, $agent] = $this->crossGroupDuplicateReview();
         $adminRole = Role::create(['slug' => 'admin', 'name' => 'Admin']);
@@ -1513,24 +1522,18 @@ class PropertyModerationWorkflowTest extends TestCase
         $payload = ['version' => 1, 'decision' => 'not_duplicate', 'comment' => 'Объекты разные'];
         $this->actingAs($agent)->postJson("$url/escalate", ['version' => 1])->assertForbidden();
         $this->postJson("$url/decision", $payload)->assertForbidden();
-        $this->actingAs($rop)->postJson("$url/escalate", ['version' => 5])->assertConflict();
-        $this->postJson("$url/escalate", ['version' => 1])->assertOk();
+        $this->actingAs($rop)->postJson("$url/escalate", ['version' => 1])->assertForbidden();
         $this->assertTrue($case->fresh()->blocking);
         $this->assertSame('pending', $candidate->fresh()->decision);
         $this->assertSame('pending', $source->fresh()->publication_status);
         $this->getJson("/api/properties/{$source->id}/duplicate-candidates")->assertOk()
-            ->assertJsonPath('cases.0.blocked_reason', 'duplicate_escalated')->assertJsonMissingPath('cases.0.restricted_duplicate_candidates');
-        $this->postJson("$url/escalate", ['version' => 1])->assertForbidden();
-        $this->postJson("$url/decision", ['version' => 2] + $payload)->assertForbidden();
-        $this->assertDatabaseHas('property_moderation_events', ['event_type' => 'duplicate_review_escalated', 'actor_id' => $rop->id, 'moderation_case_id' => $case->id]);
-        $notified = DB::table('notifications')->where('title', 'Проверка дубля передана администратору')->get();
-        $this->assertEquals([$admin->id], $notified->pluck('user_id')->all());
-        $this->assertSame('/apartment/'.$source->id, $notified->sole()->action_url);
+            ->assertJsonPath('cases.0.blocked_reason', 'duplicate_admin_required')->assertJsonMissingPath('cases.0.restricted_duplicate_candidates');
+        $this->postJson("$url/decision", $payload)->assertForbidden();
         $this->actingAs($admin)->getJson('/api/property-moderation-cases')->assertOk()
             ->assertJsonPath('data.0.id', $case->id)->assertJsonPath('data.0.can_decide', true);
         $this->getJson("/api/properties/{$source->id}/duplicate-candidates")->assertOk()
             ->assertJsonPath('cases.0.duplicate_candidates.0.candidate_property.owner_phone', '900999888');
-        $this->postJson("$url/decision", ['version' => 2] + $payload)->assertOk();
+        $this->postJson("$url/decision", $payload)->assertOk();
         $this->assertSame('published', $source->fresh()->publication_status);
     }
 
@@ -1837,15 +1840,17 @@ class PropertyModerationWorkflowTest extends TestCase
         return [$duplicate, $original, $rop, $agent];
     }
 
-    public function test_rop_can_confirm_detected_duplicate_without_preexisting_case(): void
+    public function test_only_admin_can_confirm_detected_duplicate_without_preexisting_case(): void
     {
         [$duplicate, $original, $rop, $agent] = $this->detectedDuplicateFixture();
         $originalState = $original->getAttributes();
         $this->assertSame(0, $duplicate->moderationCases()->count());
         $this->assertFalse(app(PropertyModerationAccess::class)->capabilities($rop, $duplicate)['can_resolve_duplicate']);
-        $this->assertTrue(app(PropertyModerationAccess::class)->capabilities($rop, $duplicate)['can_mark_duplicate']);
+        $this->assertFalse(app(PropertyModerationAccess::class)->capabilities($rop, $duplicate)['can_mark_duplicate']);
         $url = "/api/properties/{$duplicate->id}/detected-duplicates/{$original->id}/confirm";
-        $this->postJson($url, ['version' => $duplicate->moderation_version])->assertOk();
+        $this->postJson($url, ['version' => $duplicate->moderation_version])->assertForbidden();
+        $this->assertSame(0, $duplicate->moderationCases()->count());
+        $this->actingAs($this->duplicateAdmin())->postJson($url, ['version' => $duplicate->moderation_version])->assertOk();
         $this->assertSame('deleted', $duplicate->fresh()->moderation_status);
         $this->assertSame($original->id, $duplicate->fresh()->duplicate_of_property_id);
         $this->assertSame($originalState, $original->fresh()->getAttributes());
@@ -1868,6 +1873,7 @@ class PropertyModerationWorkflowTest extends TestCase
         [$duplicate, $original, $rop, $agent] = $this->detectedDuplicateFixture();
         $version = (int) $duplicate->moderation_version;
         $status = 409;
+        if (in_array($scenario, ['stale', 'changed_match', 'appeal', 'previous_rejection'], true)) $this->actingAs($this->duplicateAdmin());
         if (in_array($scenario, ['foreign_original', 'foreign_source', 'foreign_branch'], true)) {
             DB::table('branch_groups')->insert(['id' => 2, 'name' => 'Other', 'branch_id' => $scenario === 'foreign_branch' ? 2 : 1]);
             ($scenario === 'foreign_source' ? $duplicate : $original)->forceFill([
@@ -2056,6 +2062,12 @@ class PropertyModerationWorkflowTest extends TestCase
             foreach ($presentation->json('data') as $row) $this->assertArrayNotHasKey('owner_call_control', $row);
             $this->flushHeaders();
         }
+    }
+
+    private function duplicateAdmin(string $slug = 'admin'): User
+    {
+        $role = Role::firstOrCreate(['slug' => $slug], ['name' => $slug]);
+        return User::forceCreate(['name' => $slug, 'phone' => $slug === 'admin' ? '900000008' : '900000009', 'role_id' => $role->id, 'branch_id' => 1, 'status' => 'active']);
     }
 
     private function users(): array
@@ -2431,6 +2443,7 @@ class PropertyModerationWorkflowTest extends TestCase
     public function test_duplicate_appeal_cannot_republish_a_closed_deal(): void
     {
         [$property, $agent, $rop, $director, $service] = $this->reopeningFixture();
+        $director = $this->duplicateAdmin();
         $original = Property::create($this->propertyPayload($agent));
         $property->forceFill(['duplicate_of_property_id' => $original->id])->save();
         $parent = PropertyModerationCase::create(['property_id' => $property->id, 'type' => 'duplicate_review',
@@ -2476,5 +2489,180 @@ class PropertyModerationWorkflowTest extends TestCase
         $property->forceFill(['sold_at' => '2026-05-20 11:34:46', 'deal_status' => 'sold', 'publication_status' => 'archived',
             'moderation_status' => 'sold', 'actual_sale_price' => 90000, 'actual_sale_currency' => 'USD', 'buyer_full_name' => 'Прежний клиент'])->save();
         return [$property, $agent, $rop, $director, $service];
+    }
+    private function enableAutomaticDuplicates(string $mode = 'enforce'): void
+    {
+        (require database_path('migrations/2026_12_16_120000_create_property_duplicate_checks.php'))->up();
+        config(['property-duplicates.mode' => $mode, 'property-duplicates.enabled' => true, 'property-duplicates.ai.enabled' => false]);
+        \Illuminate\Support\Facades\Queue::fake();
+    }
+
+    private function runCheck(int $id): void
+    {
+        app()->call([new \App\Jobs\CheckPropertyDuplicates($id), 'handle']);
+    }
+
+    public function test_duplicate_check_holds_then_releases_only_clean_submissions(): void
+    {
+        [$agent, $rop] = $this->users();
+        $this->enableAutomaticDuplicates();
+        $source = $this->publishedProperty($agent, ['total_area' => 70]);
+        $this->assertFalse($this->moderation()->isPublic($source));
+        $this->actingAs($agent)->getJson("/api/properties/{$source->id}/duplicate-status")
+            ->assertOk()->assertJsonPath('duplicate_check.status', 'checking');
+        $case = $source->moderationCases()->sole();
+        $this->actingAs($rop)->postJson("/api/property-moderation-cases/{$case->id}/approve", ['version' => 1])->assertForbidden();
+        $this->actingAs($this->duplicateAdmin())->postJson("/api/property-moderation-cases/{$case->id}/approve", ['version' => 1])->assertForbidden();
+        $this->actingAs($agent)->getJson("/api/properties/{$source->id}/duplicate-status",['X-Aura-Client-Presentation'=>'1'])->assertForbidden();
+        $this->runCheck(1);
+        $this->assertTrue($this->moderation()->isPublic($source->fresh()));
+        $version = $source->fresh()->moderation_version;
+        $this->runCheck(1);
+        $this->assertSame($version, $source->fresh()->moderation_version);
+        $this->assertDatabaseHas('property_duplicate_checks', ['status' => 'completed', 'decision' => 'unique']);
+        $this->assertDatabaseHas('property_moderation_events', ['actor_id' => null, 'event_type' => 'duplicate_check_passed']);
+    }
+
+    public function test_similar_apartment_without_owner_or_unit_requests_clarification_and_rechecks_edits(): void
+    {
+        [$agent, $rop] = $this->users();
+        $common = ['rooms' => 3, 'total_area' => 78, 'floor' => 8, 'total_floors' => 15, 'type_id' => 2];
+        $this->publishedProperty($agent, $common + ['address' => 'Убайда Зокони, 2', 'owner_phone' => '900111222']);
+        $this->enableAutomaticDuplicates();
+        $other = $this->publishedProperty($agent, $common + ['address' => 'ул. Убайди Зоконӣ д. 2', 'owner_phone' => '900555666']);
+        $this->runCheck(1);
+        $this->assertDatabaseHas('property_duplicate_checks', ['decision' => 'clarify']);
+        $this->assertSame('pending', $other->fresh()->publication_status);
+        $this->actingAs($rop)->getJson("/api/properties/{$other->id}/duplicate-status")->assertOk()
+            ->assertJsonPath('duplicate_check.status','clarify')->assertJsonMissingPath('duplicate_check.owner_phone');
+        $this->saveChanges($this->moderation(), $other, $agent, ['address' => 'Рудаки 22']);
+        $this->runCheck(2);
+        $this->assertSame('published', $other->fresh()->publication_status);
+    }
+
+    public function test_shadow_check_does_not_modify_cases_or_publication(): void
+    {
+        [$agent] = $this->users();
+        $this->enableAutomaticDuplicates('shadow');
+        $property = $this->publishedProperty($agent);
+        $this->runCheck(1);
+        $this->assertSame($property->getAttributes(), $property->fresh()->getAttributes());
+        $this->assertDatabaseCount('property_moderation_cases', 0);
+        $this->assertDatabaseHas('property_duplicate_checks', ['mode' => 'shadow', 'decision' => 'unique']);
+    }
+
+    public function test_stale_duplicate_worker_cannot_publish_draft_or_clear_other_moderation(): void
+    {
+        [$agent] = $this->users();
+        $this->enableAutomaticDuplicates();
+        $property = $this->publishedProperty($agent);
+        $this->saveChanges($this->moderation(), $property, $agent, ['address' => 'Рудаки 5']);
+        $this->runCheck(1);
+        $this->assertDatabaseHas('property_duplicate_checks', ['id' => 1, 'status' => 'superseded']);
+        $property->moderationCases()->create(['type'=>'initial_review','status'=>'open','blocking'=>true,'submitted_at'=>now(),'version'=>1,'submitted_by'=>$agent->id]);
+        $this->runCheck(2);
+        $this->assertSame('pending', $property->fresh()->publication_status);
+        $this->assertFalse($this->moderation()->isPublic($property->fresh()));
+    }
+
+    public function test_automatic_duplicate_is_reversible_and_never_merges_or_penalizes_an_agent(): void
+    {
+        [$agent, $rop] = $this->users();
+        \Illuminate\Support\Facades\Storage::fake('public');
+        $common = ['address'=>'Рудаки 10 кв 22','type_id'=>1,'floor'=>4,'rooms'=>3,'total_area'=>78,'owner_phone'=>'999333888'];
+        $original = $this->publishedProperty($agent, $common);
+        $this->enableAutomaticDuplicates();
+        $other = Property::create($this->moderation()->creationState($this->propertyPayload($agent, $common),collect()));
+        foreach ([1,2] as $idx) {
+            $im=imagecreatetruecolor(96,96);
+            for ($a=0;$a<96;$a++) for ($b=0;$b<96;$b++) {
+                $v=($a*$idx*7+$b*5)%255;
+                imagesetpixel($im,$a,$b,$v*65793);
+            }
+            imagepng($im,\Illuminate\Support\Facades\Storage::disk('public')->path("$idx.png"));
+            foreach ([$original,$other] as $property) $property->photos()->create(['file_path'=>"$idx.png",'position'=>$idx]);
+        }
+        $this->moderation()->recordCreation($other,$agent,collect());
+        $this->runCheck(1);
+        $this->assertDatabaseHas('property_duplicate_checks',['decision'=>'duplicate']);
+        $this->assertSame('published',$original->fresh()->publication_status);
+        $this->assertSame('archived',$other->fresh()->publication_status);
+        $this->assertSame($agent->id,$other->fresh()->agent_id);
+        $this->assertDatabaseCount('employee_trust_events',0);
+        $case=$other->moderationCases()->sole();
+        $appeal=$this->moderation()->appeal($case,$agent,'Это другая квартира',$case->version);
+        $this->assertFalse(app(PropertyModerationAccess::class)->canDecideCase($rop,$appeal));
+        $this->moderation()->approveCase($appeal,$this->duplicateAdmin(),'Проверено',1);
+        $this->assertSame('published',$other->fresh()->publication_status);
+        $this->assertNull($other->fresh()->duplicate_of_property_id);
+    }
+
+
+    public function test_ai_requires_explicit_safe_interiors_limits_spend_and_caches_both_directions(): void
+    {
+        [$agent] = $this->users();
+        $a = $this->publishedProperty($agent);
+        $b = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $disk = \Illuminate\Support\Facades\Storage::fake('public');
+        config(['services.openai.api_key'=>'fake', 'services.openai.relay_shared_key'=>null,
+            'services.openai.base_url'=>'https://fake.invalid', 'property-duplicates.ai.enabled'=>true,
+            'property-duplicates.ai.daily_limit'=>2, 'property-duplicates.ai.budget_cents'=>10,
+            'property-duplicates.ai.reserve_cents'=>10, 'property-duplicates.ai.input_per_million'=>1,
+            'property-duplicates.ai.output_per_million'=>1]);
+        $http = \Illuminate\Support\Facades\Http::class;
+        $ai = app(\App\Services\PropertyDuplicate\PropertyDuplicateAIService::class);
+        $expected = ['decision'=>'same_property','confidence'=>0.99,'matched_rooms'=>['kitchen','bathroom'],
+            'evidence'=>['plumbing','windows'],'contradictions'=>[]];
+        $http::fake(['api.openai.com/*'=>$http::response(['status'=>'completed','usage'=>['input_tokens'=>200,'output_tokens'=>50],
+            'output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($expected)]]]]])]);
+        $index = app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class);
+        $images = [];
+        foreach ([$a,$b] as $property) {
+            foreach ([1,2,3] as $n) {
+                $name = $property->id."-".$n.".png";
+                $image = imagecreatetruecolor(96,96);
+                for ($x=0; $x<96; $x++) for ($y=0; $y<96; $y++) {
+                    imagesetpixel($image,$x,$y,(($x*$n*7+$y*5+$property->id)%255)*65793);
+                }
+                imagepng($image,$disk->path($name));
+                $property->photos()->create(['file_path'=>$name,'position'=>$n]);
+            }
+            $images[] = $index->forProperty($property);
+        }
+        $calls = 0;
+        [$left,$right] = $images;
+        $this->assertNull($ai->review($a,$b,$left,$right,$calls));
+        $http::assertNothingSent();
+        DB::table('property_photo_fingerprints')->update(['image_type'=>'interior','verified_by'=>1,'external_review_allowed_at'=>now()]);
+        $left = $index->forProperty($a);
+        $right = $index->forProperty($b);
+        $this->assertEquals($expected,$ai->review($a,$b,$left,$right,$calls));
+        $this->assertEquals($expected,$ai->review($b,$a,$right,$left,$calls));
+        $this->assertNull($ai->review($a,$b,array_slice($left,0,2),$right,$calls));
+        $http::assertSentCount(1);
+        $http::assertSent(fn($request)=>$request['store']===false && $request->url()==='https://api.openai.com/v1/responses'
+            && !str_contains($request->body(),'owner_phone') && !str_contains($request->body(),'file_path'));
+        $this->assertSame(1,$calls);
+        $this->assertDatabaseHas('property_duplicate_ai_reviews',['status'=>'completed','reserved_cents'=>10]);
+    }
+
+    public function test_duplicate_batch_is_read_only_by_default_and_recovers_only_stalled_jobs(): void
+    {
+        [$agent] = $this->users();
+        $this->enableAutomaticDuplicates();
+        $source = $this->publishedProperty($agent);
+        $this->artisan('properties:duplicate-audit')->assertSuccessful();
+        $this->artisan('properties:duplicate-audit recover')->assertSuccessful();
+        $this->assertDatabaseCount('property_duplicate_checks',1);
+        DB::table('property_duplicate_checks')->update(['updated_at'=>now()->subHour()]);
+        $this->artisan('properties:duplicate-audit recover')->assertSuccessful();
+        $this->assertDatabaseCount('property_duplicate_checks',2);
+        $this->runCheck(1);
+        $this->assertSame('pending',$source->fresh()->publication_status);
+        $this->runCheck(2);
+        $this->assertSame('published',$source->fresh()->publication_status);
+        $this->artisan('properties:duplicate-audit index')->assertSuccessful();
+        \Illuminate\Support\Facades\Queue::assertPushedOn('property-duplicates-backfill',\App\Jobs\GeneratePropertyPhotoFingerprints::class);
     }
 }

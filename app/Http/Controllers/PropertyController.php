@@ -543,6 +543,11 @@ class PropertyController extends Controller
     private function withModerationWorkflow(Property $property, User $user, ?array $payload = null): array
     {
         $payload ??= $property->toArray();
+        if (\App\Support\ClientPresentation::enabled()) {
+            unset($payload['moderation_cases'], $payload['open_moderation_cases'], $payload['duplicate_candidates'],
+                $payload['duplicate_of_property_id'], $payload['duplicate_check'], $payload['duplicate_status']);
+            return $payload;
+        }
         if ($user->hasPermission('properties.list.internal')
             && ! \App\Support\ClientPresentation::enabled()
             && ($this->moderationAccess->canEdit($user, $property) || $this->moderationAccess->canModerate($user, $property))) {
@@ -572,6 +577,9 @@ class PropertyController extends Controller
             $blockedReason = $this->moderationAccess->decisionBlockReason($user, $case);
             $case->setAttribute('can_decide', $blockedReason === null);
             $case->setAttribute('blocked_reason', $blockedReason);
+            if (!$this->moderationAccess->duplicateAdmin($user)) {
+                $case->setRelation('duplicateCandidates',collect());
+            }
         });
         $priceCase = $cases->firstWhere('type', PropertyModerationCase::TYPE_PRICE_INCREASE);
         $baseline = (array) ($priceCase?->baseline_snapshot ?? []);
@@ -580,6 +588,7 @@ class PropertyController extends Controller
         $newEffective = isset($proposed['effective_price']) ? (float) $proposed['effective_price'] : null;
         $difference = $oldEffective !== null && $newEffective !== null ? $newEffective - $oldEffective : null;
 
+        $payload['duplicate_check'] = app(\App\Services\PropertyDuplicate\DuplicateStatus::class)->present($property, $user);
         $payload['moderation_reasons'] = $cases->pluck('reason_codes')->flatten()->filter()->unique()->values()->all();
         $payload['open_moderation_cases'] = $cases->toArray();
         $payload['price_review'] = $priceCase ? [
@@ -847,7 +856,8 @@ class PropertyController extends Controller
             $page->getCollection()->load('agent:id,name,photo');
         }
         $callControls = ($internal || $publicCatalog) ? app(\App\Services\Crm\OwnerCallService::class)->forProperties($page->getCollection(), $actor) : [];
-        $page->through(function (Property $property) use ($actor, $compact, $internal, $callControls): array {
+        $badges = $internal ? app(\App\Services\PropertyDuplicate\DuplicateStatus::class)->badges($page->getCollection(), $actor) : [];
+        $page->through(function (Property $property) use ($actor, $compact, $internal, $callControls, $badges): array {
             if (! $internal) {
                 if (! $compact) {
                     $payload = $this->publicProperties->presentCard($property);
@@ -895,6 +905,7 @@ class PropertyController extends Controller
             }
             $payload['agent_id'] = $property->agent_id;
             $payload['responsible_agent'] = $responsible;
+            if (isset($badges[$property->id])) $payload['duplicate_status'] = $badges[$property->id];
             $payload['owner_call_control'] = $callControls[$property->id] ?? null;
 
             return $payload;
@@ -1004,7 +1015,8 @@ class PropertyController extends Controller
         $result->getCollection()->load(['agent', 'depositUser:id,name']);
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
         $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
-        $result->through(function (Property $property) use ($visibility, $request, $callControls): array {
+        $badges = app(\App\Services\PropertyDuplicate\DuplicateStatus::class)->badges($result->getCollection(), $request->user());
+        $result->through(function (Property $property) use ($visibility, $request, $callControls, $badges): array {
             $responsible = $property->agent?->only(['id', 'name', 'photo']);
             $property->unsetRelation('agent');
             $depositReceiver = $property->depositUser?->only(['id', 'name']);
@@ -1013,6 +1025,7 @@ class PropertyController extends Controller
             if ($this->canAccessOwnerPrice($request->user(), $property)) {
                 $payload['owner_price'] = $property->owner_price;
             }
+            if (isset($badges[$property->id])) $payload['duplicate_status'] = $badges[$property->id];
             return [...$payload, 'responsible_agent' => $responsible,
                 'report_deposit_receiver' => $depositReceiver,
                 'owner_call_control' => $callControls[$property->id] ?? null,
@@ -2640,8 +2653,20 @@ class PropertyController extends Controller
         return response()->json($this->withModerationWorkflow($fresh, $user));
     }
 
+    public function duplicateStatus(Property $property)
+    {
+        $user = $this->crmAuthUser();
+        app(\App\Support\RopGroupAccess::class)->ensureVisible($user, $property);
+        abort_unless($user->hasPermission('properties.duplicates.view') && ! \App\Support\ClientPresentation::enabled()
+            && ($this->moderationAccess->canModerate($user, $property) || $this->moderationAccess->canEdit($user, $property)), 403);
+
+        return response()->json(['duplicate_check' => app(\App\Services\PropertyDuplicate\DuplicateStatus::class)->present($property, $user)])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function duplicateCandidates(Request $request, Property $property)
     {
+        abort_if(\App\Support\ClientPresentation::enabled(), 403);
         $user = $this->crmAuthUser();
         app(\App\Support\RopGroupAccess::class)->ensureVisible($user, $property);
         abort_unless($this->moderationAccess->canModerate($user, $property) || $this->moderationAccess->canEdit($user, $property), 403, 'Доступ запрещён');
@@ -2654,6 +2679,9 @@ class PropertyController extends Controller
             $blockedReason = $this->moderationAccess->decisionBlockReason($user, $case);
             $case->setAttribute('can_decide', $blockedReason === null);
             $case->setAttribute('blocked_reason', $blockedReason);
+            if (!$this->moderationAccess->duplicateAdmin($user)) {
+                $case->setRelation('duplicateCandidates',collect());
+            }
             if ($blockedReason === null && $user->usesAssignedGroupScope()
                 && $case->status === PropertyModerationCase::STATUS_OPEN && $case->type === PropertyModerationCase::TYPE_DUPLICATE) {
                 $case->setAttribute('restricted_duplicate_candidates', app(\App\Services\GroupAccess\GroupDataProjection::class)
@@ -2663,6 +2691,7 @@ class PropertyController extends Controller
 
         return response()->json([
             'property_id' => (int) $property->id,
+            'duplicate_check' => app(\App\Services\PropertyDuplicate\DuplicateStatus::class)->present($property, $user),
             'duplicates' => app(\App\Services\GroupAccess\GroupDataProjection::class)->duplicateResults(
                 $this->propertyDuplicateService->find($data, (int) $property->id), $request->user(),
             ),
@@ -2943,7 +2972,8 @@ class PropertyController extends Controller
             $this->moderationAccess->canEdit($authUser, $property)
             || $this->moderationAccess->canModerate($authUser, $property)
         )) {
-            $property->load(['moderationCases.duplicateCandidates.candidateProperty.photos', 'promotions']);
+            $property->load([$this->moderationAccess->duplicateAdmin($authUser)
+                ? 'moderationCases.duplicateCandidates.candidateProperty.photos' : 'moderationCases', 'promotions']);
         }
 
         if (Schema::hasTable('reels')) {

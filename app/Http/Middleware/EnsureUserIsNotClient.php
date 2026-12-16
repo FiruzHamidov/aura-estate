@@ -176,6 +176,7 @@ class EnsureUserIsNotClient
                 'store' => ['properties.create'],
                 'update', 'destroy', 'updateModerationAndListingType' => ['properties.edit'],
                 'duplicateCandidates' => ['properties.edit', 'properties.moderate'],
+                'duplicateStatus' => ['properties.duplicates.view'],
                 'updateCoOwner' => ['properties.co_owner.manage'],
                 'refreshListingDate' => ['properties.listing_date.refresh'],
                 'logs' => ['properties.history.view'],

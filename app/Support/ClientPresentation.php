@@ -19,7 +19,8 @@ final class ClientPresentation
         }
 
         foreach (['address', 'landmark', 'contract_type', 'contract_type_id', 'is_co_owned',
-            'views_count', 'publication_expires_at', 'offer_source', 'internal_notes'] as $field) {
+            'views_count', 'publication_expires_at', 'offer_source', 'internal_notes', 'duplicate_status',
+            'duplicate_check', 'duplicate_candidates', 'duplicate_of_property_id', 'moderation_cases', 'open_moderation_cases'] as $field) {
             unset($payload[$field]);
         }
         foreach (['latitude', 'longitude'] as $field) {
