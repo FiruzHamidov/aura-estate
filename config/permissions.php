@@ -56,10 +56,44 @@ $permissions = [
         'description' => 'Фиксация залога и результата сделки по объявлениям, доступным для редактирования. Право «Сделка по объекту коллеги» отдельно разрешает работать с чужими объектами; назначение сотрудников также регулируется отдельным правом.',
         'roles_config' => 'property-moderation.creator_roles',
     ],
+    'properties.duplicates.view' => [
+        'group' => 'Недвижимость', 'name' => 'Просмотр результата проверки дублей',
+        'description' => 'Просмотр результата проверки дублей в пределах доступных объявлений.',
+        'roles_config' => 'property-moderation.creator_roles',
+    ],
+    'properties.duplicates.appeal' => [
+        'group' => 'Недвижимость', 'name' => 'Обжалование решения о дубле',
+        'description' => 'Обжалование решения о дубле в пределах доступных объявлений.',
+        'roles_config' => 'property-moderation.creator_roles',
+    ],
+    'properties.duplicates.resolve' => [
+        'group' => 'Недвижимость', 'name' => 'Решения по дублям',
+        'description' => 'Решения по дублям в пределах доступных объявлений.',
+        'roles_config' => 'property-moderation.global_moderator_roles',
+        'sensitive' => true,
+    ],
+    'properties.duplicates.override' => [
+        'group' => 'Недвижимость', 'name' => 'Пересмотр решений по дублям',
+        'description' => 'Пересмотр решений по дублям в пределах доступных объявлений.',
+        'roles_config' => 'property-moderation.global_moderator_roles',
+        'sensitive' => true,
+    ],
+    'properties.duplicates.merge' => [
+        'group' => 'Недвижимость', 'name' => 'Объединение дублей',
+        'description' => 'Объединение дублей в пределах доступных объявлений.',
+        'roles_config' => 'property-moderation.global_moderator_roles',
+        'sensitive' => true,
+    ],
+    'properties.duplicates.manage_settings' => [
+        'group' => 'Недвижимость', 'name' => 'Настройки проверки дублей',
+        'description' => 'Настройки проверки дублей в пределах доступных объявлений.',
+        'roles_config' => 'property-moderation.global_moderator_roles',
+        'sensitive' => true,
+    ],
     'properties.moderate' => [
         'group' => 'Недвижимость',
         'name' => 'Модерация объявлений',
-        'description' => 'Проверка заявок, принятие решений, работа с дублями, апелляциями и продвижением в доступном филиале или закреплённых группах.',
+        'description' => 'Проверка заявок, принятие решений, работа с обычными апелляциями и продвижением в доступном филиале или закреплённых группах.',
         'roles_config' => 'property-moderation.moderator_roles',
     ],
     'properties.manage_all' => [

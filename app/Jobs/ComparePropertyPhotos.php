@@ -1,0 +1,35 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Models\Property;
+use App\Services\PropertyDuplicate\DuplicateDecisionEngine;
+use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
+use App\Services\PropertyDuplicate\PhotoComparisonService;
+use App\Services\PropertyDuplicate\PhotoFingerprintService;
+
+final class ComparePropertyPhotos
+{
+    public function __construct(private PhotoFingerprintService $photos, private PhotoComparisonService $comparison, private DuplicateDecisionEngine $engine, private ReviewPropertyDuplicateWithAI $ai) {}
+
+    public function handle(Property $source, Property $other, array $images, array $pair, int &$calls, bool $external): array
+    {
+        $pair['input_hash'] = DuplicatePublicationGuard::input($other);
+        $right = $this->photos->forProperty($other);
+        $photo = $this->comparison->compare($images, $right);
+        $decision = $this->engine->decide($pair, $photo);
+        $ai = null;
+        if ($external && $decision === 'clarify' && ! $pair['conflicts'] && $pair['physical'] && $calls < 2) {
+            $ai = $this->ai->handle($source, $other, $images, $right, $calls);
+            if ($ai) {
+                $decision = $this->engine->decide($pair, $photo, $ai);
+            }
+        }
+        // Never automatically point at a provisional or closed listing.
+        if ($decision === 'duplicate' && ($other->publication_status !== 'published' || $other->requiresExplicitReopening() || ($other->deal_status ?? 'available') !== 'available' || $other->moderation_status === 'deposit')) {
+            $decision = 'clarify';
+        }
+
+        return $pair + ['photos' => $photo, 'ai' => $ai, 'decision' => $decision];
+    }
+}

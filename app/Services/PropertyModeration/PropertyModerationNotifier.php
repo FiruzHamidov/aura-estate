@@ -33,7 +33,7 @@ final class PropertyModerationNotifier
 
         $opened = in_array($event, [
             'price_review_opened',
-            'duplicate_review_opened',
+            'duplicate_review_opened', 'duplicate_check_failed', 'duplicate_clarification_required',
             'content_review_opened',
             'quality_review_opened',
             'property_sent_to_moderation',
@@ -52,12 +52,24 @@ final class PropertyModerationNotifier
         if ($case?->submitted_by) {
             $recipients = $recipients->concat(User::query()->whereKey($case->submitted_by)->get());
         }
+        if ($case && ($case->type === PropertyModerationCase::TYPE_DUPLICATE || $case->parentCase?->type === PropertyModerationCase::TYPE_DUPLICATE)) {
+            $recipients = $recipients->filter(fn (User $user) => app(PropertyModerationAccess::class)
+                ->duplicateAdmin($user, $case->type === PropertyModerationCase::TYPE_APPEAL ? 'override' : 'resolve')
+                || in_array($user->id, [$property->created_by, $property->agent_id, $case->submitted_by], true));
+        }
         $recipients = $recipients->unique('id')->values();
         $title = $opened ? 'Объявление требует решения' : 'Решение по объявлению';
         $body = $opened
             ? 'Объявление #'.$property->id.' поступило в очередь модерации.'
             : 'Статус объявления #'.$property->id.' изменён.';
 
+        $body = match ($event) {
+            'duplicate_check_passed' => "Проверка объявления #{$property->id} завершена. Дубли не обнаружены.",
+            'duplicate_clarification_required' => "Объявление #{$property->id}. Уточните номер квартиры в адресе или добавьте фото интерьера.",
+            'duplicate_check_failed' => "Проверка объявления #{$property->id} передана администратору.",
+            'duplicate_confirmed' => "Публикация объявления #{$property->id} заблокирована как дубль. Решение можно оспорить.",
+            default => $body,
+        };
         foreach ($recipients as $recipient) {
             $type = match ($event) {
                 'duplicate_review_opened' => 'PROPERTY_DUPLICATE_REVIEW_REQUIRED',
@@ -77,7 +89,7 @@ final class PropertyModerationNotifier
                 $title,
                 $body,
                 $event.':'.($case?->id ?? 'property'),
-                $case ? '/profile/moderation#case-'.$case->id : null,
+                $case?->type === PropertyModerationCase::TYPE_DUPLICATE ? '/apartment/'.$property->id : ($case ? '/profile/moderation#case-'.$case->id : null),
             );
         }
     }
