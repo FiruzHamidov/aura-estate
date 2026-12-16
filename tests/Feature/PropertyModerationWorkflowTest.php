@@ -2614,7 +2614,7 @@ class PropertyModerationWorkflowTest extends TestCase
         $ai = app(\App\Services\PropertyDuplicate\PropertyDuplicateAIService::class);
         $expected = ['decision'=>'same_property','confidence'=>0.99,'matched_rooms'=>['kitchen','bathroom'],
             'evidence'=>['plumbing','windows'],'contradictions'=>[]];
-        $http::fake(['127.0.0.1:8081/*' => $http::response([], 503), 'relay.invalid:8081/*'=>$http::response(['status'=>'completed','usage'=>['input_tokens'=>200,'output_tokens'=>50],
+        $http::fake(['relay-failure.invalid/*' => $http::response([], 503), 'relay.invalid:8081/*'=>$http::response(['status'=>'completed','usage'=>['input_tokens'=>200,'output_tokens'=>50],
             'output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($expected)]]]]])]);
         $index = app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class);
         $images = [];
@@ -2640,7 +2640,7 @@ class PropertyModerationWorkflowTest extends TestCase
         config(['services.openai.relay_shared_key' => null]);
         $this->assertNull($ai->review($a,$b,$left,$right,$calls));
         config(['services.openai.relay_shared_key' => 'fake-relay']);
-        foreach (['', 'https://api.openai.com/', 'https://user@relay.invalid', 'https://relay.invalid?key=123'] as $base) {
+        foreach (['', 'http://relay.invalid:8081', 'https://api.openai.com/', 'https://user@relay.invalid', 'https://relay.invalid?key=123'] as $base) {
             config(['services.openai.base_url' => $base]);
             $this->assertNull($ai->review($a,$b,$left,$right,$calls));
         }
@@ -2659,12 +2659,12 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertSame(1,$calls);
         $this->assertDatabaseHas('property_duplicate_ai_reviews',['status'=>'completed','reserved_cents'=>10]);
 
-        // Match the current relay configuration and ensure a failure never retries directly.
-        config(['services.openai.base_url' => 'http://127.0.0.1:8081', 'services.openai.api_key' => null,
+        // Relay failure must not trigger a direct retry.
+        config(['services.openai.base_url' => 'https://relay-failure.invalid', 'services.openai.api_key' => null,
             'property-duplicates.ai.budget_cents' => 20]);
         $this->assertNull($ai->review($a,$b,array_slice($left,0,2),$right,$calls));
         $http::assertSentCount(2);
-        $http::assertSent(fn($request) => $request->url() === 'http://127.0.0.1:8081/v1/responses'
+        $http::assertSent(fn($request) => $request->url() === 'https://relay-failure.invalid/v1/responses'
             && $request->hasHeader('X-Relay-Key', 'fake-relay') && ! $request->hasHeader('Authorization'));
         $this->assertDatabaseHas('property_duplicate_ai_reviews', ['status'=>'failed','error_code'=>'http_503']);
     }

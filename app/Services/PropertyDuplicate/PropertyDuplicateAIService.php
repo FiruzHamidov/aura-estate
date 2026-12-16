@@ -28,7 +28,7 @@ final class PropertyDuplicateAIService
         $relayKey = trim((string) config('services.openai.relay_shared_key'));
         $url = parse_url($base);
         if (! $cfg['enabled'] || $relayKey === '' || $cfg['model'] !== 'gpt-5.4-mini'
-            || ! filter_var($base, FILTER_VALIDATE_URL) || ! in_array($url['scheme'] ?? '', ['https', 'http'], true)
+            || ! filter_var($base, FILTER_VALIDATE_URL) || ($url['scheme'] ?? '') !== 'https'
             || empty($url['host']) || strtolower(rtrim($url['host'], '.')) === 'api.openai.com'
             || isset($url['user']) || isset($url['query']) || isset($url['fragment'])
             || min($cfg['reserve_cents'], $cfg['budget_cents'], $cfg['daily_limit'], $cfg['input_per_million'], $cfg['output_per_million']) <= 0) {
