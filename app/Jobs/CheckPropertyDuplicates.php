@@ -60,7 +60,9 @@ final class CheckPropertyDuplicates implements ShouldQueue
             if ($other->publication_status === 'pending' && $other->id > $source->id && ! $other->approved_content_snapshot && ! $source->approved_content_snapshot) {
                 continue;
             }
-            $pair = $compare->handle($source, $other, $images, $match, $aiCalls, $row->mode === 'enforce');
+            // Live shadow checks may evaluate AI without changing publication. Never send batch audits.
+            $allowExternal = $row->mode === 'enforce' || $this->queue === config('property-duplicates.queue');
+            $pair = $compare->handle($source, $other, $images, $match, $aiCalls, $allowExternal);
             if (in_array($other->id, $cleared) && $pair['decision'] === 'duplicate') {
                 $pair['decision'] = 'clarify';
                 $pair['prior_review'] = true;

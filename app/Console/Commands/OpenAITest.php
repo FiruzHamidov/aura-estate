@@ -18,7 +18,7 @@ class OpenAITest extends Command
         $apiKey = config('services.openai.api_key');
 
         if (! empty($relayKey)) {
-            $request = $request->withHeaders([
+            $request = $request->withoutRedirecting()->withOptions(['verify' => config('services.openai.relay_certificate') ?: true])->withHeaders([
                 'X-Relay-Key' => $relayKey,
             ]);
         } elseif (! empty($apiKey)) {

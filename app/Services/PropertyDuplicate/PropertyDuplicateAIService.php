@@ -28,7 +28,7 @@ final class PropertyDuplicateAIService
         $relayKey = trim((string) config('services.openai.relay_shared_key'));
         $url = parse_url($base);
         if (! $cfg['enabled'] || $relayKey === '' || $cfg['model'] !== 'gpt-5.4-mini'
-            || ! filter_var($base, FILTER_VALIDATE_URL) || ! in_array($url['scheme'] ?? '', ['https', 'http'], true)
+            || ! filter_var($base, FILTER_VALIDATE_URL) || ($url['scheme'] ?? '') !== 'https'
             || empty($url['host']) || strtolower(rtrim($url['host'], '.')) === 'api.openai.com'
             || isset($url['user']) || isset($url['query']) || isset($url['fragment'])
             || min($cfg['reserve_cents'], $cfg['budget_cents'], $cfg['daily_limit'], $cfg['input_per_million'], $cfg['output_per_million']) <= 0) {
@@ -107,6 +107,7 @@ final class PropertyDuplicateAIService
         $data = ['status' => 'failed', 'error_code' => 'invalid_response'];
         try {
             $client = Http::acceptJson()->baseUrl($base)->withHeaders(['X-Relay-Key' => $relayKey])
+                ->withOptions(['verify' => config('services.openai.relay_certificate') ?: true])
                 ->withoutRedirecting()->connectTimeout(4)->timeout(20);
             $list = fn ($enum) => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => $enum]];
             $fields = ['decision' => ['type' => 'string', 'enum' => self::DECISIONS], 'confidence' => ['type' => 'number'],
