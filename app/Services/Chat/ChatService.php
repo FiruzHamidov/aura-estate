@@ -523,6 +523,8 @@ class ChatService
 
             $resp = Http::withHeaders($requestHeaders)
                 ->baseUrl($base)       // важно: без /v1
+                ->withoutRedirecting()
+                ->withOptions(['verify' => $relayKey ? (config('services.openai.relay_certificate') ?: true) : true])
                 ->timeout(60)
                 ->post('/v1/responses', $payload);
 
