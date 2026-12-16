@@ -107,6 +107,7 @@ final class PropertyDuplicateAIService
         $data = ['status' => 'failed', 'error_code' => 'invalid_response'];
         try {
             $client = Http::acceptJson()->baseUrl($base)->withHeaders(['X-Relay-Key' => $relayKey])
+                ->withOptions(['verify' => config('services.openai.relay_certificate') ?: true])
                 ->withoutRedirecting()->connectTimeout(4)->timeout(20);
             $list = fn ($enum) => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => $enum]];
             $fields = ['decision' => ['type' => 'string', 'enum' => self::DECISIONS], 'confidence' => ['type' => 'number'],

@@ -47,6 +47,7 @@ return [
         'model' => env('OPENAI_MODEL', 'gpt-5-mini'),
         'api_key' => env('OPENAI_API_KEY'),
         'relay_shared_key' => env('RELAY_SHARED_KEY'),
+        'relay_certificate' => env('OPENAI_RELAY_CERTIFICATE'),
     ],
 
     'firebase' => [
