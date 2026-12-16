@@ -903,6 +903,27 @@ class DealBoardFeatureTest extends TestCase
         ])->assertStatus(409);
     }
 
+    public function test_reopening_does_not_save_unrelated_cards_on_the_shared_board(): void
+    {
+        $branch = Branch::create(['name' => 'Branch A']);
+        $agent = $this->createUser(Role::create(['name' => 'Agent', 'slug' => 'agent']), $branch, 'Agent A');
+        $property = Property::create([
+            'title' => 'Apartment', 'object_key' => 'OBJ-ROP', 'moderation_status' => 'approved',
+            'branch_id' => $branch->id, 'created_by' => $agent->id, 'agent_id' => $agent->id,
+        ]);
+        $property->update(['moderation_status' => 'sold_by_owner']);
+        $card = Deal::query()->where('primary_property_id', $property->id)->sole();
+        $other = $this->createControlDeal($card->pipeline, $card->stage, $branch, $agent, 'Other group');
+        $other->update(['board_position' => 2]);
+        $before = $other->fresh()->getRawOriginal();
+
+        $property->update(['moderation_status' => 'approved']);
+
+        $this->assertSame('cancelled', $card->fresh('stage')->stage->slug);
+        $this->assertNotNull($card->fresh()->closed_at);
+        $this->assertSame($before, $other->fresh()->getRawOriginal());
+    }
+
     public function test_closing_events_are_idempotent_snapshot_based_and_repeat_after_reactivation(): void
     {
         $branch = Branch::create(['name' => 'Branch A']);

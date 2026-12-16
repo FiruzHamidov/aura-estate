@@ -314,10 +314,15 @@ class PropertyControlService
         foreach ($openCards as $card) {
             $target = $this->resolveStage($card->pipeline, PropertyControlWorkflow::STAGE_CANCELLED);
             $before = $this->stageSnapshot($card);
-            $card->lost_reason = $reason;
+            // Reopening is not a board reorder. The source stage also contains
+            // other groups' cards, which the current manager must never write.
+            $card->stage_id = $target->id;
+            $card->board_position = $this->boardService->nextPosition($target);
+            $card->closed_at = now();
+            $card->lost_reason = $target->is_lost ? $reason : null;
             $card->updated_by = $actor?->id;
             $card->save();
-            $last = $this->boardService->moveDeal($card, $target, null, $reason);
+            $last = $card->refresh();
 
             $this->activityService->logStatusChange(
                 $last,
