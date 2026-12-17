@@ -15,6 +15,12 @@ final class ReviewPropertyDuplicateWithAI
             return null;
         }
 
-        return $this->service->review($source, $other, $left, $right, $calls);
+        $before = $calls;
+        $vision = $this->service->review($source, $other, $left, $right, $calls);
+        if ($vision || $calls !== $before) {
+            return $vision;
+        }
+
+        return $this->service->review($source, $other, $left, $right, $calls, true);
     }
 }

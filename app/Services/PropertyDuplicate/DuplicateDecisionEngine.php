@@ -6,6 +6,15 @@ final class DuplicateDecisionEngine
 {
     public function decide(array $pair, array $photos, ?array $ai = null): string
     {
+        // Similarity statistics alone cannot identify a unit or overrule conflicting data.
+        if (($ai['source'] ?? null) === 'anonymous_statistics') {
+            if ($ai['decision'] === 'different_property' && $ai['confidence'] >= 0.95
+                && ! $pair['identity'] && ! $pair['legacy']
+                && array_intersect($pair['conflicts'], ['floor', 'rooms', 'unit', 'section', 'block', 'residential_unit_id'])) {
+                return 'different';
+            }
+            $ai = null;
+        }
         if ($pair['conflicts']) {
             if (! $pair['legacy'] && ! $photos['similar'] && array_intersect(['unit', 'section', 'block', 'residential_unit_id', 'residential_block_id', 'residential_section_id'], $pair['conflicts'])) {
                 return 'different';

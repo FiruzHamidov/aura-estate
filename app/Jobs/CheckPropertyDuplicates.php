@@ -70,9 +70,8 @@ final class CheckPropertyDuplicates implements ShouldQueue
             $pairs[] = $pair;
         }
         $decision = match (true) {
-            $matches->count() > 12 || count(array_keys(array_column($pairs, 'decision'), 'duplicate', true)) > 1 => 'clarify',
             in_array('duplicate', array_column($pairs, 'decision')) => 'duplicate',
-            in_array('clarify', array_column($pairs, 'decision')) => 'clarify',
+            $matches->count() > 12 || in_array('clarify', array_column($pairs, 'decision')) => 'clarify',
             default => 'unique',
         };
         $finalize->handle($row, $decision, $pairs);
