@@ -41,6 +41,7 @@ final class DuplicateStatus
             $status = match (true) {
                 $appeals->contains($case->id) => 'appeal',
                 (bool) $property->duplicate_of_property_id => 'blocked',
+                $case->status === 'approved' && $check?->decision === 'clarify' => 'clarify',
                 $case->status !== 'open' => null,
                 in_array($check?->status, ['queued', 'processing'], true) => 'checking',
                 $check?->decision === 'clarify' => 'clarify',
@@ -62,7 +63,7 @@ final class DuplicateStatus
             return null;
         }
         $case = $property->moderationCases()->where('type', 'duplicate_review')->latest('id')->first();
-        if (! $case || ! in_array($case->status, ['open', 'rejected', 'merged'], true)) {
+        if (! $case || ! in_array($case->status, ['open', 'rejected', 'merged', 'approved'], true)) {
             return null;
         }
         $appeal = $property->moderationCases()->where('parent_case_id', $case->id)->open()->exists();
@@ -70,6 +71,7 @@ final class DuplicateStatus
             DB::table('property_duplicate_checks')->where('moderation_case_id', $case->id)->latest('id')->first() : null;
         $status = match (true) {
             $appeal => 'appeal',
+            $case->status === 'approved' && $check?->decision === 'clarify' => 'clarify',
             $case->status !== 'open' && (bool) $property->duplicate_of_property_id => 'blocked',
             $case->status !== 'open' => null,
             $check && DuplicatePublicationGuard::running($case) => 'checking',
@@ -84,13 +86,29 @@ final class DuplicateStatus
         if ($pair['photos']['similar'] ?? 0) {
             $signals[] = 'photos';
         }
-        if (($pair['ai']['decision'] ?? null) === 'same_property') {
+        if (($pair['ai']['decision'] ?? null) === 'same_property' && ! isset($pair['ai']['source'])) {
             $signals[] = 'interior';
         }
         $target = $property->duplicate_of_property_id ? Property::find($property->duplicate_of_property_id) : null;
         $visible = $target && ($this->access->canEdit($user, $target) || $this->access->canModerate($user, $target));
 
-        return ['status' => $status, 'case_id' => $case->id, 'version' => $case->version,
+        $matches = [];
+        if (in_array($status, ['clarify', 'blocked'], true)) {
+            $pairs = collect(json_decode($check?->evidence ?? '[]', true))->whereIn('decision', ['duplicate', 'clarify']);
+            $items = Property::whereIn('id', $pairs->pluck('id'))->get()->keyBy('id');
+            $public = Property::publicSearchable()->whereIn('id', $items->keys())->pluck('id')->flip();
+            foreach ($pairs as $evidence) {
+                $item = $items->get($evidence['id']);
+                if (! $item || (! isset($public[$item->id]) && ! $this->access->canEdit($user, $item) && ! $this->access->canModerate($user, $item))) {
+                    continue;
+                }
+                $matches[] = ['id' => $item->id, 'photos' => $evidence['photos']['similar'] ?? 0,
+                    'same' => array_values(array_intersect(array_keys($evidence['signals']), ['house','floor','rooms','total_area','total_floors','unit','geo'])),
+                    'different' => array_values($evidence['conflicts'] ?? [])];
+            }
+        }
+
+        return ['matches' => $matches, 'advisory' => $case->status === 'approved', 'status' => $status, 'case_id' => $case->id, 'version' => $case->version,
             'automatic' => (bool) $check && ! $case->decided_by, 'signals' => array_values($signals),
             'original_id' => $visible ? $target->id : null,
             'can_appeal' => $status === 'blocked' && $this->access->canEdit($user, $property) && $user->hasPermission('properties.duplicates.appeal'),

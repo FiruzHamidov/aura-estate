@@ -252,7 +252,10 @@ final class PropertyModerationService
         $duplicates = collect();
         $withdrawCaseTypes = [];
 
-        if (array_intersect($dirty, self::DUPLICATE_FIELDS) !== []) {
+        // A price or copy edit does not change the identity of a published property.
+        $editingCopy = $wasPublished && DuplicatePublicationGuard::enforce()
+            && ! array_diff($dirty, [...self::PRICE_FIELDS, 'description', 'updated_at']);
+        if (! $editingCopy && array_intersect($dirty, self::DUPLICATE_FIELDS) !== []) {
             $duplicates = $this->duplicates->find($property->getAttributes(), (int) $property->id);
             if ($duplicates->isNotEmpty()) {
                 $cases[] = [
@@ -263,6 +266,11 @@ final class PropertyModerationService
         }
 
         $priceReview = $this->requiresPriceReview($property, $dirty);
+        if ($editingCopy && in_array('description', $dirty, true) && ! $this->substantialRiskReasons($property, ['description'])) {
+            if ($property->moderationCases()->open()->where('type', PropertyModerationCase::TYPE_CONTENT)->where('blocking', false)->exists()) {
+                $withdrawCaseTypes[] = PropertyModerationCase::TYPE_CONTENT;
+            }
+        }
         if ($priceReview) {
             $cases[] = [
                 'type' => PropertyModerationCase::TYPE_PRICE_INCREASE,
@@ -300,7 +308,21 @@ final class PropertyModerationService
             ];
         }
 
-        if ($cases !== []) {
+        if ($editingCopy && $cases && ! $qualityWarnings) {
+            // Keep the public fields untouched until each independent review is approved.
+            foreach ($cases as $index => $proposal) {
+                $fields = $proposal['type'] === PropertyModerationCase::TYPE_PRICE_INCREASE
+                    ? self::PRICE_FIELDS : ['description'];
+                $cases[$index]['proposed_snapshot'] ??= $this->contentSnapshot($property);
+                $cases[$index]['proposed_snapshot']['staged_fields'] = $property->only($fields);
+                $property->forceFill(array_intersect_key($property->getRawOriginal(), array_flip($fields)));
+            }
+            if (! $priceReview && array_intersect($dirty, self::PRICE_FIELDS)) {
+                $property->forceFill($this->approvedPricePayload($property->getAttributes()));
+                $property->approved_content_snapshot = array_merge((array) $property->approved_content_snapshot,
+                    $property->only(self::PRICE_FIELDS), ['effective_price' => $this->effectivePrice($property->getAttributes())]);
+            }
+        } elseif ($cases !== []) {
             $property->publication_status = self::PUBLICATION_PENDING;
             $property->moderation_status = 'pending';
             $this->suspendPromotions($property, $actor);
@@ -318,7 +340,7 @@ final class PropertyModerationService
         }
 
         return [
-            'duplicate_check' => (bool) array_intersect($dirty, array_diff(self::DUPLICATE_FIELDS, self::PRICE_FIELDS, ['currency'])),
+            'duplicate_check' => ! $editingCopy && (bool) array_intersect($dirty, array_diff(self::DUPLICATE_FIELDS, self::PRICE_FIELDS, ['currency'])),
             'cases' => $cases,
             'duplicates' => $duplicates,
             'withdraw_case_types' => $withdrawCaseTypes,
@@ -354,6 +376,9 @@ final class PropertyModerationService
                 $caseData['reason_codes'] ?? []
             );
 
+            if (in_array($case->type, [PropertyModerationCase::TYPE_PRICE_INCREASE, PropertyModerationCase::TYPE_CONTENT], true)) {
+                $case->update(['blocking' => ! isset($case->proposed_snapshot['staged_fields'])]);
+            }
             if ($case->type === PropertyModerationCase::TYPE_DUPLICATE) {
                 $this->syncDuplicateCandidates($case, $outcome['duplicates']);
             }
@@ -391,6 +416,20 @@ final class PropertyModerationService
         }
     }
 
+    private function applyStaged(Property $property, PropertyModerationCase $case): void
+    {
+        if ($case->blocking || ! isset($case->proposed_snapshot['staged_fields'])) {
+            return;
+        }
+        $fields = match ($case->type) {
+            PropertyModerationCase::TYPE_PRICE_INCREASE => self::PRICE_FIELDS,
+            PropertyModerationCase::TYPE_CONTENT => ['description'],
+            default => [],
+        };
+        abort_if($property->publication_status !== 'published' || $this->hasOpenBlockingCases($property), 409, 'MODERATION_VERSION_CONFLICT');
+        $property->forceFill(array_intersect_key($case->proposed_snapshot['staged_fields'], array_flip($fields)));
+    }
+
     public function approveCase(PropertyModerationCase $case, User $actor, ?string $comment = null, ?int $expectedVersion = null): Property
     {
         return DB::transaction(function () use ($case, $actor, $comment, $expectedVersion): Property {
@@ -418,6 +457,7 @@ final class PropertyModerationService
                 abort_if($lockedCase->duplicateCandidates()->where('decision', PropertyDuplicateCandidate::DECISION_PENDING)->exists(), 409, 'DUPLICATE_CANDIDATES_NOT_RESOLVED');
             }
 
+            $this->applyStaged($property, $lockedCase);
             $lockedCase->update([
                 'status' => PropertyModerationCase::STATUS_APPROVED,
                 'blocking' => false,
@@ -466,6 +506,7 @@ final class PropertyModerationService
             }
 
             foreach ($cases as $case) {
+                $this->applyStaged($lockedProperty, $case);
                 $case->update([
                     'status' => PropertyModerationCase::STATUS_APPROVED,
                     'blocking' => false,
@@ -514,15 +555,18 @@ final class PropertyModerationService
             }
             abort_unless($this->access->canDecideCase($actor, $lockedCase), 403, 'SELF_APPROVAL_FORBIDDEN');
 
+            $staged = ! $lockedCase->blocking && isset($lockedCase->proposed_snapshot['staged_fields']);
             $lockedCase->update([
                 'status' => PropertyModerationCase::STATUS_REJECTED,
-                'blocking' => $action === 'keep_hidden',
+                'blocking' => ! $staged && $action === 'keep_hidden',
                 'decided_by' => $actor->id,
                 'decided_at' => now(),
                 'decision_comment' => $comment,
                 'version' => $lockedCase->version + 1,
             ]);
-            if ($action === 'restore_and_publish') {
+            if ($staged) {
+                $property->increment('moderation_version');
+            } elseif ($action === 'restore_and_publish') {
                 $this->assertCanPublish($property);
                 abort_if($this->hasConfirmedDuplicate($property), 409, 'DUPLICATE_BLOCK_ACTIVE');
                 $snapshot = (array) $property->approved_content_snapshot;
@@ -1199,9 +1243,9 @@ final class PropertyModerationService
             'duplicate' => 'Система обнаружила повторное объявление.',
             'unique' => 'Автоматическая проверка завершена. Дубли не обнаружены.',
             'failed' => 'Не удалось завершить проверку. Требуется проверка администратора.',
-            default => 'Уточните номер квартиры в адресе или добавьте фотографии интерьера.',
+            default => 'Найдены совпадения. Дубль не подтверждён. Сверьте характеристики и фотографии объекта.',
         };
-        if ($decision !== 'unique') $this->suspendPromotions($property);
+        if (! in_array($decision, ['unique', 'clarify'], true)) $this->suspendPromotions($property);
         if ($decision !== 'failed') {
             $case->duplicateCandidates()->where('decision', 'pending')->whereNotIn('candidate_property_id',array_column($pairs,'id'))
                 ->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => 'После уточнения данных совпадение не найдено']);
@@ -1227,7 +1271,7 @@ final class PropertyModerationService
             $property->forceFill(['publication_status' => 'archived', 'moderation_status' => 'rejected', 'duplicate_of_property_id' => $target]);
             $case->update(['status' => 'rejected', 'blocking' => false, 'decided_at' => now(), 'decision_comment' => $comment, 'version' => $case->version + 1]);
             $event = 'duplicate_confirmed';
-        } elseif ($decision === 'unique') {
+        } elseif (in_array($decision, ['unique', 'clarify'], true)) {
             $case->duplicateCandidates()->where('decision', 'pending')->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => $comment]);
             $case->update(['status' => 'approved', 'blocking' => false, 'decided_at' => now(), 'decision_comment' => $comment, 'version' => $case->version + 1]);
             if (! $this->hasOpenBlockingCases($property) && ! $this->hasConfirmedDuplicate($property)) {
@@ -1237,7 +1281,7 @@ final class PropertyModerationService
                     'approved_content_snapshot' => $this->contentSnapshot($property),
                 ], $this->approvedPricePayload($property->getAttributes())));
             }
-            $event = 'duplicate_check_passed';
+            $event = $decision === 'unique' ? 'duplicate_check_passed' : 'duplicate_clarification_required';
         } else {
             $case->update(['decision_comment' => $comment, 'version' => $case->version + 1]);
             if ($decision === 'failed') $event = 'duplicate_check_failed';
@@ -1471,6 +1515,7 @@ final class PropertyModerationService
 
         if ($case) {
             $case->update([
+                'blocking' => ! isset($proposed['staged_fields']),
                 'proposed_snapshot' => $proposed,
                 'reason_codes' => array_values(array_unique(array_merge($case->reason_codes ?? [], $reasonCodes))),
                 'version' => $case->version + 1,

@@ -19,7 +19,7 @@ final class ComparePropertyPhotos
         $photo = $this->comparison->compare($images, $right);
         $decision = $this->engine->decide($pair, $photo);
         $ai = null;
-        if ($external && $decision === 'clarify' && ! $pair['conflicts'] && $pair['physical'] && $calls < 2) {
+        if ($external && $decision === 'clarify' && $calls < 2) {
             $ai = $this->ai->handle($source, $other, $images, $right, $calls);
             if ($ai) {
                 $decision = $this->engine->decide($pair, $photo, $ai);
