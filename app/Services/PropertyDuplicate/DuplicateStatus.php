@@ -86,7 +86,7 @@ final class DuplicateStatus
         if ($pair['photos']['similar'] ?? 0) {
             $signals[] = 'photos';
         }
-        if (($pair['ai']['decision'] ?? null) === 'same_property' && ! isset($pair['ai']['source'])) {
+        if (($pair['ai']['decision'] ?? null) === 'same_property' && in_array($pair['ai']['source'] ?? null, [null, 'redacted_interiors'], true)) {
             $signals[] = 'interior';
         }
         $target = $property->duplicate_of_property_id ? Property::find($property->duplicate_of_property_id) : null;

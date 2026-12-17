@@ -6,6 +6,9 @@ final class DuplicateDecisionEngine
 {
     public function decide(array $pair, array $photos, ?array $ai = null): string
     {
+        if (($ai['source'] ?? null) === 'shared_interiors') {
+            return 'clarify';
+        }
         // Similarity statistics alone cannot identify a unit or overrule conflicting data.
         if (($ai['source'] ?? null) === 'anonymous_statistics') {
             if ($ai['decision'] === 'different_property' && $ai['confidence'] >= 0.95
