@@ -2670,6 +2670,25 @@ class PropertyModerationWorkflowTest extends TestCase
         });
     }
 
+    public function test_automatic_redaction_rejects_echoes_and_malformed_batches(): void
+    {
+        $redactor = app(\App\Services\PropertyDuplicate\AutomaticPhotoRedaction::class);
+        $image = imagecreatetruecolor(192, 192);
+        ob_start();
+        imagejpeg($image);
+        $raw = base64_encode(ob_get_clean());
+        imagefilledrectangle($image, 0, 0, 191, 32, 0x999999);
+        ob_start();
+        imagejpeg($image);
+        $safe = base64_encode(ob_get_clean());
+        $sets = [[[1, $raw], [2, $raw]], [[3, $raw], [4, $raw]]];
+        $this->assertSame([[], []], $redactor->validate($sets, [$safe]));
+        $this->assertSame([[], []], $redactor->validate($sets, [$raw, null, 'invalid', $raw]));
+        $result = $redactor->validate($sets, [$safe, null, $safe, $raw]);
+        $this->assertSame([1], array_column($result[0], 'id'));
+        $this->assertSame([3], array_column($result[1], 'id'));
+    }
+
     public function test_visual_audit_requires_reviewed_copies_and_never_blocks_from_shared_photos(): void
     {
         [$agent] = $this->users();
@@ -2769,6 +2788,10 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseCount('property_duplicate_ai_reviews', 0);
         $this->assertSame(0, $calls);
         config(['services.openai.base_url' => 'https://relay.invalid:8081/']);
+        config(['property-duplicates.ai.auto_redact' => true]);
+        $this->assertNull($ai->review($a,$b,[],[],$calls));
+        $http::assertNothingSent();
+        config(['property-duplicates.ai.auto_redact' => false]);
         $this->assertEquals($expected,$ai->review($a,$b,$left,$right,$calls));
         $this->assertEquals($expected,$ai->review($b,$a,$right,$left,$calls));
         $this->assertNull($ai->review($a,$b,array_slice($left,0,2),$right,$calls));
