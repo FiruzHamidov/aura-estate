@@ -51,6 +51,7 @@ final class CheckPropertyDuplicates implements ShouldQueue
             ->pluck('d.candidate_property_id')->all();
         $pairs = [];
         $aiCalls = 0;
+        $visualAttempts = 0;
         foreach ($matches->take(12) as $match) {
             $other = Property::find($match['id']);
             if (! $other) {
@@ -62,6 +63,10 @@ final class CheckPropertyDuplicates implements ShouldQueue
             }
             // Live shadow checks may evaluate AI without changing publication. Never send batch audits.
             $allowExternal = $row->mode === 'enforce' || $this->queue === config('property-duplicates.queue');
+            // Bound CPU time even when a cached AI result does not count as a new call.
+            if ($allowExternal && config('property-duplicates.ai.auto_redact')) {
+                $allowExternal = $visualAttempts++ < 2;
+            }
             $pair = $compare->handle($source, $other, $images, $match, $aiCalls, $allowExternal);
             if (in_array($other->id, $cleared) && $pair['decision'] === 'duplicate') {
                 $pair['decision'] = 'clarify';
