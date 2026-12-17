@@ -2648,6 +2648,74 @@ class PropertyModerationWorkflowTest extends TestCase
         });
     }
 
+    public function test_automatic_redaction_rejects_echoes_and_malformed_batches(): void
+    {
+        $redactor = app(\App\Services\PropertyDuplicate\AutomaticPhotoRedaction::class);
+        $image = imagecreatetruecolor(192, 192);
+        ob_start();
+        imagejpeg($image);
+        $raw = base64_encode(ob_get_clean());
+        imagefilledrectangle($image, 0, 0, 191, 32, 0x999999);
+        ob_start();
+        imagejpeg($image);
+        $safe = base64_encode(ob_get_clean());
+        $sets = [[[1, $raw], [2, $raw]], [[3, $raw], [4, $raw]]];
+        $this->assertSame([[], []], $redactor->validate($sets, [$safe]));
+        $this->assertSame([[], []], $redactor->validate($sets, [$raw, null, 'invalid', $raw]));
+        $result = $redactor->validate($sets, [$safe, null, $safe, $raw]);
+        $this->assertSame([1], array_column($result[0], 'id'));
+        $this->assertSame([3], array_column($result[1], 'id'));
+    }
+
+    public function test_visual_audit_requires_reviewed_copies_and_never_blocks_from_shared_photos(): void
+    {
+        [$agent] = $this->users();
+        $a = $this->publishedProperty($agent);
+        $b = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $disk = \Illuminate\Support\Facades\Storage::fake('public');
+        $reviewed = \Illuminate\Support\Facades\Storage::fake('reviewed');
+        $dir = realpath($reviewed->path(''));
+        config(['property-duplicates.ai.enabled'=>true, 'services.openai.base_url'=>'https://relay.invalid',
+            'services.openai.relay_shared_key'=>'fake', 'property-duplicates.ai.reviewed_dir'=>$dir]);
+        $answer = ['decision'=>'same_property','confidence'=>1,'matched_rooms'=>['kitchen','bathroom'],
+            'evidence'=>['plumbing','windows'],'contradictions'=>[]];
+        $http = \Illuminate\Support\Facades\Http::class;
+        $http::fake(['relay.invalid/*'=>$http::response(['status'=>'completed',
+            'output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($answer)]]]]])]);
+        $service = app(\App\Services\PropertyDuplicate\PropertyDuplicateAIService::class);
+        $calls = 0;
+        $index = app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class);
+        foreach ([$a,$b] as $property) {
+            foreach ([1,2] as $i) {
+                $path = $property->id."-$i.jpg";
+                $im = imagecreatetruecolor(96,96);
+                for ($x=0; $x<96; $x++) for ($y=0; $y<96; $y++) {
+                    imagesetpixel($im,$x,$y,(($x*$i*7+$y*5+$property->id)%255)*65793);
+                }
+                imagejpeg($im,$disk->path($path));
+                $file = $property->photos()->create(['file_path'=>$path,'position'=>$i]);
+                $name = "$property->id-$file->id-".hash_file('sha256',$disk->path($path)).'.jpg';
+                imagefilledrectangle($im,0,0,95,20,0);
+                imagejpeg($im,$reviewed->path($name));
+            }
+            $index->forProperty($property);
+        }
+        DB::table('property_photo_fingerprints')->update(['is_common_image'=>true]);
+        $this->assertNull($service->review($a,$b,[],[],$calls));
+        $http::assertNothingSent();
+        $visual = $service->review($a,$b,[],[],$calls,false,true);
+        $this->assertSame('shared_interiors', $visual['source']);
+        $this->assertSame('clarify', app(\App\Services\PropertyDuplicate\DuplicateDecisionEngine::class)->decide([],[],$visual));
+        $http::assertSent(function ($request) {
+            $images = collect($request['input'][0]['content'])->where('type','input_image');
+            return $images->count() === 4 && $images->every(fn ($item) => str_starts_with($item['image_url'], 'data:image/jpeg;base64,'));
+        });
+        $disk->put($path, 'changed');
+        $this->assertNull($service->review($a,$b,[],[],$calls,false,true));
+        $http::assertSentCount(1);
+    }
+
     public function test_ai_requires_explicit_safe_interiors_limits_spend_and_caches_both_directions(): void
     {
         [$agent] = $this->users();
@@ -2698,6 +2766,10 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseCount('property_duplicate_ai_reviews', 0);
         $this->assertSame(0, $calls);
         config(['services.openai.base_url' => 'https://relay.invalid:8081/']);
+        config(['property-duplicates.ai.auto_redact' => true]);
+        $this->assertNull($ai->review($a,$b,[],[],$calls));
+        $http::assertNothingSent();
+        config(['property-duplicates.ai.auto_redact' => false]);
         $this->assertEquals($expected,$ai->review($a,$b,$left,$right,$calls));
         $this->assertEquals($expected,$ai->review($b,$a,$right,$left,$calls));
         $this->assertNull($ai->review($a,$b,array_slice($left,0,2),$right,$calls));
