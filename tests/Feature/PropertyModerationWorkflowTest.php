@@ -2532,12 +2532,33 @@ class PropertyModerationWorkflowTest extends TestCase
         $other = $this->publishedProperty($agent, $common + ['address' => 'ул. Убайди Зоконӣ д. 2', 'owner_phone' => '900555666']);
         $this->runCheck(1);
         $this->assertDatabaseHas('property_duplicate_checks', ['decision' => 'clarify']);
-        $this->assertSame('pending', $other->fresh()->publication_status);
+        $this->assertSame('published', $other->fresh()->publication_status);
+        $this->assertTrue(Property::publicSearchable()->whereKey($other->id)->exists());
         $this->actingAs($rop)->getJson("/api/properties/{$other->id}/duplicate-status")->assertOk()
-            ->assertJsonPath('duplicate_check.status','clarify')->assertJsonMissingPath('duplicate_check.owner_phone');
+            ->assertJsonPath('duplicate_check.status','clarify')->assertJsonPath('duplicate_check.advisory', true)->assertJsonCount(1,'duplicate_check.matches')->assertJsonMissingPath('duplicate_check.owner_phone');
         $this->saveChanges($this->moderation(), $other, $agent, ['address' => 'Рудаки 22']);
         $this->runCheck(2);
-        $this->assertSame('published', $other->fresh()->publication_status);
+        $this->assertDatabaseHas('property_duplicate_checks', ['id' => 2, 'decision' => 'unique']);
+        // The independent address change still needs content moderation.
+        $this->assertSame('pending', $other->fresh()->publication_status);
+        $this->assertTrue($other->moderationCases()->open()->where('type', 'content_review')->exists());
+    }
+
+    public function test_copy_and_price_edits_keep_approved_listing_visible_until_decision(): void
+    {
+        [$agent, $rop] = $this->users();
+        $property = $this->publishedProperty($agent, ['price' => 100000, 'description' => 'First version']);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $property, $agent, ['price' => 90000, 'description' => 'First version!']);
+        $this->assertEquals(90000, $property->fresh()->price);
+        $this->saveChanges($this->moderation(), $property, $agent, ['price' => 110000, 'description' => 'Totally new long and different listing copy']);
+        $this->assertTrue(Property::publicSearchable()->whereKey($property->id)->exists());
+        $this->assertEquals(90000, $property->fresh()->price);
+        $this->assertEquals('First version!', $property->fresh()->description);
+        $this->assertDatabaseCount('property_duplicate_checks', 0);
+        $this->moderation()->approveAllCases($property, $rop, $property->fresh()->moderation_version);
+        $this->assertEquals(110000, $property->fresh()->price);
+        $this->assertEquals('Totally new long and different listing copy', $property->fresh()->description);
     }
 
     public function test_shadow_check_does_not_modify_cases_or_publication(): void
@@ -2597,6 +2618,35 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertNull($other->fresh()->duplicate_of_property_id);
     }
 
+
+    public function test_anonymous_comparison_uses_only_whitelisted_metrics_and_never_proves_identity(): void
+    {
+        [$agent] = $this->users();
+        $a = $this->publishedProperty($agent, ['address' => 'Secret street 123', 'owner_phone' => '900555666']);
+        $b = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        config(['property-duplicates.ai.enabled'=>true, 'services.openai.base_url'=>'https://relay.invalid',
+            'services.openai.relay_shared_key'=>'fake']);
+        $answer = ['decision'=>'same_property','confidence'=>1,'matched_rooms'=>['kitchen','bathroom'],
+            'evidence'=>['plumbing','windows'],'contradictions'=>[]];
+        $http = \Illuminate\Support\Facades\Http::class;
+        $http::fake(['relay.invalid/*'=>$http::response(['status'=>'completed',
+            'output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($answer)]]]]])]);
+        $rows = [['phash'=>'1234567890abcdef','dhash'=>'1234567890abcdef','sha256'=>'private_sha',
+            'property_photo_id'=>12,'image_type'=>'unknown','is_common_image'=>false,
+            'external_review_allowed_at'=>null,'verified_by'=>null]];
+        $calls = 0;
+        $result = app(\App\Jobs\ReviewPropertyDuplicateWithAI::class)->handle($a,$b,$rows,$rows,$calls);
+        $this->assertSame('anonymous_statistics', $result['source']);
+        $this->assertSame([], $result['matched_rooms']);
+        $this->assertSame(1, $calls);
+        $http::assertSent(function ($request) {
+            $body = $request->body();
+            return str_contains($body, 'identical_files') && ! str_contains($body, 'private_sha')
+                && ! str_contains($body, 'Secret street') && ! str_contains($body, '900555666')
+                && ! str_contains($body, '1234567890abcdef');
+        });
+    }
 
     public function test_ai_requires_explicit_safe_interiors_limits_spend_and_caches_both_directions(): void
     {

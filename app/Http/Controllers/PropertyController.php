@@ -861,7 +861,7 @@ class PropertyController extends Controller
             if (! $internal) {
                 if (! $compact) {
                     $payload = $this->publicProperties->presentCard($property);
-                    if (isset($callControls[$property->id])) {
+                    if ($callControls[$property->id]['can_record'] ?? false) {
                         $payload['owner_call_control'] = $callControls[$property->id];
                     }
 
@@ -876,7 +876,7 @@ class PropertyController extends Controller
                 $payload['responsible_agent'] = $property->agent?->only(['id', 'name', 'photo']);
 
                 $payload = \App\Support\ClientPresentation::property($payload);
-                if (isset($callControls[$property->id])) {
+                if ($callControls[$property->id]['can_record'] ?? false) {
                     $payload['owner_call_control'] = $callControls[$property->id];
                 }
 
