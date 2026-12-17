@@ -2648,6 +2648,55 @@ class PropertyModerationWorkflowTest extends TestCase
         });
     }
 
+    public function test_visual_audit_requires_reviewed_copies_and_never_blocks_from_shared_photos(): void
+    {
+        [$agent] = $this->users();
+        $a = $this->publishedProperty($agent);
+        $b = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $disk = \Illuminate\Support\Facades\Storage::fake('public');
+        $reviewed = \Illuminate\Support\Facades\Storage::fake('reviewed');
+        $dir = realpath($reviewed->path(''));
+        config(['property-duplicates.ai.enabled'=>true, 'services.openai.base_url'=>'https://relay.invalid',
+            'services.openai.relay_shared_key'=>'fake', 'property-duplicates.ai.reviewed_dir'=>$dir]);
+        $answer = ['decision'=>'same_property','confidence'=>1,'matched_rooms'=>['kitchen','bathroom'],
+            'evidence'=>['plumbing','windows'],'contradictions'=>[]];
+        $http = \Illuminate\Support\Facades\Http::class;
+        $http::fake(['relay.invalid/*'=>$http::response(['status'=>'completed',
+            'output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($answer)]]]]])]);
+        $service = app(\App\Services\PropertyDuplicate\PropertyDuplicateAIService::class);
+        $calls = 0;
+        $index = app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class);
+        foreach ([$a,$b] as $property) {
+            foreach ([1,2] as $i) {
+                $path = $property->id."-$i.jpg";
+                $im = imagecreatetruecolor(96,96);
+                for ($x=0; $x<96; $x++) for ($y=0; $y<96; $y++) {
+                    imagesetpixel($im,$x,$y,(($x*$i*7+$y*5+$property->id)%255)*65793);
+                }
+                imagejpeg($im,$disk->path($path));
+                $file = $property->photos()->create(['file_path'=>$path,'position'=>$i]);
+                $name = "$property->id-$file->id-".hash_file('sha256',$disk->path($path)).'.jpg';
+                imagefilledrectangle($im,0,0,95,20,0);
+                imagejpeg($im,$reviewed->path($name));
+            }
+            $index->forProperty($property);
+        }
+        DB::table('property_photo_fingerprints')->update(['is_common_image'=>true]);
+        $this->assertNull($service->review($a,$b,[],[],$calls));
+        $http::assertNothingSent();
+        $visual = $service->review($a,$b,[],[],$calls,false,true);
+        $this->assertSame('shared_interiors', $visual['source']);
+        $this->assertSame('clarify', app(\App\Services\PropertyDuplicate\DuplicateDecisionEngine::class)->decide([],[],$visual));
+        $http::assertSent(function ($request) {
+            $images = collect($request['input'][0]['content'])->where('type','input_image');
+            return $images->count() === 4 && $images->every(fn ($item) => str_starts_with($item['image_url'], 'data:image/jpeg;base64,'));
+        });
+        $disk->put($path, 'changed');
+        $this->assertNull($service->review($a,$b,[],[],$calls,false,true));
+        $http::assertSentCount(1);
+    }
+
     public function test_ai_requires_explicit_safe_interiors_limits_spend_and_caches_both_directions(): void
     {
         [$agent] = $this->users();
