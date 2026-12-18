@@ -18,7 +18,7 @@ final class PropertyDuplicateAIService
 
     public function __construct(private PhotoFingerprintService $photos) {}
 
-    public function review(Property $source, Property $other, array $left, array $right, int &$calls, bool $anonymous = false, bool $visualAudit = false, bool $applyPublished = true): ?array
+    public function review(Property $source, Property $other, array $left, array $right, int &$calls, bool $anonymous = false, bool $visualAudit = false, bool $applyPublished = true, ?\Closure $onRequest = null, bool $inlineConfirmation = false): ?array
     {
         $cfg = config('property-duplicates.ai');
         $cfg['budget_cents'] = min(500, $cfg['budget_cents']);
@@ -48,6 +48,7 @@ final class PropertyDuplicateAIService
                 $left = $distinct($left);
                 $right = $distinct($right);
             }
+            $onRequest?->__invoke('redaction');
             $sets = app(AutomaticPhotoRedaction::class)->select($source, $other, $left, $right);
             $redacted = min(array_map('count', $sets)) >= 2;
         } elseif (! $anonymous && config('property-duplicates.ai.reviewed_dir')) {
@@ -128,7 +129,7 @@ final class PropertyDuplicateAIService
         $existing = DB::table($table)->where('pair_key', $key)->first();
         if ($existing) {
             $result = $existing->status === 'completed' ? json_decode($existing->result, true) : null;
-            $this->queueConfirmation($existing->id, $result, $inputs, $ids, $left, $right);
+            $this->queueConfirmation($existing->id, $result, $inputs, $ids, $left, $right, $inlineConfirmation);
 
             return $result;
         }
@@ -171,6 +172,7 @@ final class PropertyDuplicateAIService
                     $fields[$side] = ['type' => 'array', 'items' => ['type' => 'integer']];
                 }
             }
+            $onRequest?->__invoke($anonymous ? 'ai_metrics' : 'ai_photos');
             $response = $client->post('/v1/responses', [
                 'model' => $cfg['model'], 'store' => false, 'max_output_tokens' => 450,
                 'reasoning' => ['effort' => 'low'],
@@ -240,19 +242,26 @@ final class PropertyDuplicateAIService
         }
         DB::table($table)->where('id', $review)->update($data + ['duration_ms' => (int) ((microtime(true) - $start) * 1000), 'updated_at' => now()]);
 
-        $this->queueConfirmation($review, $result, $inputs, $ids, $left, $right);
+        $this->queueConfirmation($review, $result, $inputs, $ids, $left, $right, $inlineConfirmation);
 
         return $result;
     }
 
-    private function queueConfirmation(int $review, ?array $result, array $inputs, array $ids, array $left, array $right): void
+    private function queueConfirmation(int $review, ?array $result, array $inputs, array $ids, array $left, array $right, bool $inline): void
     {
         if (! $inputs || ($result['source'] ?? null) !== 'automatic_interiors' || $result['decision'] !== 'same_property'
             || $result['contradictions']) {
             return;
         }
         $hashes = array_column([...$left, ...$right], 'sha256', 'property_photo_id');
-        ApplyPublishedDuplicateReview::dispatch($review, $inputs, array_intersect_key($hashes, array_flip($ids)))
+        $digests = array_intersect_key($hashes, array_flip($ids));
+        // Already in the follow-up worker. Finish applying the result before clearing its progress.
+        if ($inline) {
+            ApplyPublishedDuplicateReview::dispatchSync($review, $inputs, $digests);
+
+            return;
+        }
+        ApplyPublishedDuplicateReview::dispatch($review, $inputs, $digests)
             ->onQueue(config('property-duplicates.queue'))->afterCommit();
     }
 }

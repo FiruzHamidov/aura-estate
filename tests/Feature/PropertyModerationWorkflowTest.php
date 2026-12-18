@@ -2575,6 +2575,10 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseCount('property_duplicate_checks', 1);
         $this->assertDatabaseCount('employee_trust_events', 0);
 
+        $this->actingAs($agent)->getJson("/api/properties/{$copy->id}/duplicate-status")
+            ->assertOk()->assertJsonPath('duplicate_check.matches.0.rooms', ['kitchen', 'hall'])
+            ->assertJsonMissingPath('duplicate_check.matches.0.owner_phone');
+
         $case = $copy->moderationCases()->sole();
         $appeal = $this->moderation()->appeal($case, $agent, 'Другая квартира', $case->version);
         $this->moderation()->approveCase($appeal, $this->duplicateAdmin(), 'Проверено', 1);
@@ -2598,6 +2602,34 @@ class PropertyModerationWorkflowTest extends TestCase
         $finalizer->handle($row, 'clarify', [$pair]);
         $this->assertTrue($this->moderation()->isPublic($copy->fresh()));
         \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\ReviewAdditionalInteriors::class, 1);
+        $url = "/api/properties/{$copy->id}/duplicate-status";
+        $this->actingAs($agent)->getJson($url)->assertJsonPath('duplicate_check.stage', 'additional')
+            ->assertJsonPath('duplicate_check.status', 'checking');
+        $this->assertDatabaseMissing('notifications', ['title' => 'Есть похожие объявления']);
+        app()->call([new \App\Jobs\ReviewAdditionalInteriors($row->id), 'handle']);
+        $this->getJson($url)->assertJsonPath('duplicate_check.status', 'clarify');
+        $this->assertDatabaseHas('notifications', ['user_id' => $agent->id, 'title' => 'Есть похожие объявления']);
+    }
+
+    public function test_live_duplicate_phase_is_private_and_failure_stops_the_spinner(): void
+    {
+        [$agent, $rop] = $this->users();
+        $this->enableAutomaticDuplicates();
+        $source = $this->publishedProperty($agent);
+        $check = DB::table('property_duplicate_checks')->sole();
+        $url = "/api/properties/{$source->id}/duplicate-status";
+        $this->actingAs($rop)->getJson($url)->assertOk()->assertJsonPath('duplicate_check.stage', 'queued');
+        DB::table('property_duplicate_checks')->where('id', $check->id)->update(['status' => 'processing']);
+        foreach (['details', 'photos', 'redaction', 'ai_photos', 'ai_metrics'] as $phase) {
+            \App\Services\PropertyDuplicate\DuplicateProgress::stage($check->id, $phase);
+            $this->actingAs($agent)->getJson($url)->assertJsonPath('duplicate_check.stage', $phase)
+                ->assertJsonPath('duplicate_check.status', 'checking');
+        }
+        $this->actingAs($rop)->getJson($url, ['X-Aura-Client-Presentation' => '1'])->assertForbidden();
+        app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle($check, 'failed', []);
+        $this->actingAs($rop)->getJson($url)->assertJsonPath('duplicate_check.status', 'failed')
+            ->assertJsonPath('duplicate_check.stage', null);
+        $this->assertFalse($this->moderation()->isPublic($source->fresh()));
     }
 
     public function test_duplicate_check_holds_then_releases_only_clean_submissions(): void
@@ -2619,6 +2651,13 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertSame($version, $source->fresh()->moderation_version);
         $this->assertDatabaseHas('property_duplicate_checks', ['status' => 'completed', 'decision' => 'unique']);
         $this->assertDatabaseHas('property_moderation_events', ['actor_id' => null, 'event_type' => 'duplicate_check_passed']);
+        foreach ([$agent, $rop] as $recipient) {
+            $this->actingAs($recipient)->getJson("/api/properties/{$source->id}/duplicate-status")->assertOk()
+                ->assertJsonPath('duplicate_check.status', 'passed')->assertJsonPath('duplicate_check.advisory', false)
+                ->assertJsonPath('duplicate_check.published', true)->assertJsonPath('duplicate_check.stage', null);
+            $this->assertDatabaseHas('notifications', ['user_id' => $recipient->id, 'title' => 'Дублей не найдено',
+                'action_url' => '/apartment/'.$source->id]);
+        }
     }
 
     public function test_similar_apartment_without_owner_or_unit_requests_clarification_and_rechecks_edits(): void
@@ -2710,6 +2749,13 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseHas('property_duplicate_checks',['decision'=>'duplicate']);
         $this->assertSame('published',$original->fresh()->publication_status);
         $this->assertSame('archived',$other->fresh()->publication_status);
+        foreach ([$agent, $rop] as $recipient) {
+            $this->actingAs($recipient)->getJson("/api/properties/{$other->id}/duplicate-status")->assertOk()
+                ->assertJsonPath('duplicate_check.status', 'blocked')->assertJsonPath('duplicate_check.published', false)
+                ->assertJsonPath('duplicate_check.matches.0.id', $original->id);
+            $this->assertDatabaseHas('notifications', ['user_id' => $recipient->id, 'title' => 'Дубль подтверждён',
+                'action_url' => '/apartment/'.$other->id]);
+        }
         $this->assertSame($agent->id,$other->fresh()->agent_id);
         $this->assertDatabaseCount('employee_trust_events',0);
         $case=$other->moderationCases()->sole();

@@ -1234,7 +1234,7 @@ final class PropertyModerationService
     }
 
     /** Called only inside the worker transaction with source, candidate and case locked. */
-    public function finishAutomaticReview(Property $property, PropertyModerationCase $case, string $decision, array $pairs, int $checkId): void
+    public function finishAutomaticReview(Property $property, PropertyModerationCase $case, string $decision, array $pairs, int $checkId, bool $deferNotification = false): void
     {
         $comment = match ($decision) {
             'duplicate' => 'Система обнаружила повторное объявление.',
@@ -1285,7 +1285,7 @@ final class PropertyModerationService
         }
         $property->moderation_version++;
         $property->save();
-        $this->event($property, $case, $event, null, ['check_id' => $checkId, 'decision' => $decision, 'source' => 'system']);
+        $this->event($property, $case, $event, null, ['check_id' => $checkId, 'decision' => $decision, 'source' => 'system'], ! $deferNotification);
     }
 
     private function assertCanPublish(Property $property, bool $duplicateAppeal = false): void

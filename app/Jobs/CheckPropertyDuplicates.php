@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\DuplicateProgress;
 use App\Services\PropertyDuplicate\CandidateFinder;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
 use App\Services\PropertyDuplicate\PhotoFingerprintService;
@@ -40,7 +41,9 @@ final class CheckPropertyDuplicates implements ShouldQueue
             return;
         }
         DB::table('property_duplicate_checks')->where('id', $row->id)->where('status', 'queued')->update(['status' => 'processing', 'updated_at' => now()]);
+        DuplicateProgress::stage($row->id, 'details');
         $known = app(\App\Services\PropertyDuplicateService::class)->find($source->getAttributes(), $source->id)->pluck('id')->all();
+        DuplicateProgress::stage($row->id, 'photos');
         $images = $photos->forProperty($source);
         $matches = $finder->find($source, $known, $images);
         $pairs = [];
@@ -61,7 +64,7 @@ final class CheckPropertyDuplicates implements ShouldQueue
             if ($allowExternal && config('property-duplicates.ai.auto_redact')) {
                 $allowExternal = $visualAttempts++ < 2;
             }
-            $pair = $compare->handle($source, $other, $images, $match, $aiCalls, $allowExternal);
+            $pair = $compare->handle($source, $other, $images, $match, $aiCalls, $allowExternal, $this->checkId);
             $pairs[] = $pair;
         }
         $decision = match (true) {
