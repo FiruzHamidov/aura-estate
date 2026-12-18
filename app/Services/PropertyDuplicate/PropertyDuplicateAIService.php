@@ -2,6 +2,7 @@
 
 namespace App\Services\PropertyDuplicate;
 
+use App\Jobs\ApplyPublishedDuplicateReview;
 use App\Models\Property;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -17,7 +18,7 @@ final class PropertyDuplicateAIService
 
     public function __construct(private PhotoFingerprintService $photos) {}
 
-    public function review(Property $source, Property $other, array $left, array $right, int &$calls, bool $anonymous = false, bool $visualAudit = false): ?array
+    public function review(Property $source, Property $other, array $left, array $right, int &$calls, bool $anonymous = false, bool $visualAudit = false, bool $applyPublished = true): ?array
     {
         $cfg = config('property-duplicates.ai');
         $cfg['budget_cents'] = min(500, $cfg['budget_cents']);
@@ -111,10 +112,18 @@ final class PropertyDuplicateAIService
             sort($hashes);
             $key = hash('sha256', json_encode([$cfg['model'], config('property-duplicates.version'), $hashes]));
         }
+        $inputs = [];
+        if ($automatic && $applyPublished && ! $shared && $source->publication_status === 'published'
+            && $other->publication_status === 'published' && DuplicatePublicationGuard::enforce()) {
+            $inputs = [$source->id => DuplicatePublicationGuard::input($source), $other->id => DuplicatePublicationGuard::input($other)];
+        }
         $table = 'property_duplicate_ai_reviews';
         $existing = DB::table($table)->where('pair_key', $key)->first();
         if ($existing) {
-            return $existing->status === 'completed' ? json_decode($existing->result, true) : null;
+            $result = $existing->status === 'completed' ? json_decode($existing->result, true) : null;
+            $this->queueConfirmation($existing->id, $result, $inputs, $ids, $left, $right);
+
+            return $result;
         }
         if (! $anonymous && ! $redacted) {
             // Re-read consent immediately before reserving. A changed file revokes the authorization.
@@ -206,6 +215,19 @@ final class PropertyDuplicateAIService
         }
         DB::table($table)->where('id', $review)->update($data + ['duration_ms' => (int) ((microtime(true) - $start) * 1000), 'updated_at' => now()]);
 
+        $this->queueConfirmation($review, $result, $inputs, $ids, $left, $right);
+
         return $result;
+    }
+
+    private function queueConfirmation(int $review, ?array $result, array $inputs, array $ids, array $left, array $right): void
+    {
+        if (! $inputs || ($result['source'] ?? null) !== 'automatic_interiors' || $result['decision'] !== 'same_property'
+            || $result['contradictions']) {
+            return;
+        }
+        $hashes = array_column([...$left, ...$right], 'sha256', 'property_photo_id');
+        ApplyPublishedDuplicateReview::dispatch($review, $inputs, array_intersect_key($hashes, array_flip($ids)))
+            ->onQueue(config('property-duplicates.queue'))->afterCommit();
     }
 }

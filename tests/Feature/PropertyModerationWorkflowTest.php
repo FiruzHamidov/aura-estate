@@ -2502,6 +2502,82 @@ class PropertyModerationWorkflowTest extends TestCase
         app()->call([new \App\Jobs\CheckPropertyDuplicates($id), 'handle']);
     }
 
+    public function test_late_visual_confirmation_archives_only_the_newer_unchanged_listing_once(): void
+    {
+        [$agent] = $this->users();
+        $disk = \Illuminate\Support\Facades\Storage::fake('public');
+        $common = ['address' => 'Мехнат 40', 'rooms' => 2, 'floor' => 14, 'total_floors' => 16, 'total_area' => 61, 'type_id' => 1];
+        $original = $this->publishedProperty($agent, $common);
+        $copy = $this->publishedProperty($agent, $common);
+        $this->enableAutomaticDuplicates();
+        config(['property-duplicates.ai.enabled' => true, 'property-duplicates.ai.auto_redact' => true]);
+        $hashes = $inputs = [];
+        foreach ([$original, $copy] as $property) {
+            foreach ([1, 2] as $idx) {
+                $name = "{$property->id}-$idx.png";
+                $image = imagecreatetruecolor(96, 96);
+                imagefilledrectangle($image, 0, 0, 48, 48, $property->id * 1000 + $idx);
+                imagepng($image, $disk->path($name));
+                $property->photos()->create(['file_path' => $name, 'position' => $idx]);
+            }
+            $rows = app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class)->forProperty($property);
+            $hashes += array_column($rows, 'sha256', 'property_photo_id');
+            $inputs[$property->id] = \App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($property);
+        }
+        $this->assertCount(4, $hashes);
+        $ai = ['source' => 'automatic_interiors', 'decision' => 'same_property', 'confidence' => 0.97,
+            'matched_rooms' => ['kitchen', 'hall'], 'evidence' => ['windows', 'ceiling'], 'contradictions' => []];
+        $review = DB::table('property_duplicate_ai_reviews')->insertGetId([
+            'property_id' => $original->id, 'candidate_property_id' => $copy->id, 'status' => 'completed',
+            'photo_ids' => json_encode(array_keys($hashes)), 'result' => json_encode($ai),
+            'pair_key' => str_repeat('a', 64), 'model' => 'gpt-5.4-mini', 'reserved_cents' => 5,
+        ]);
+        $run = fn ($values, $files) => app()->call([new \App\Jobs\ApplyPublishedDuplicateReview($review, $values, $files), 'handle']);
+        config(['property-duplicates.mode' => 'shadow']);
+        $run($inputs, $hashes);
+        config(['property-duplicates.mode' => 'enforce']);
+        $run([$original->id => 'stale'] + $inputs, $hashes);
+        $run($inputs, [array_key_first($hashes) => 'changed'] + $hashes);
+        $table = DB::table('property_duplicate_ai_reviews')->where('id', $review);
+        foreach ([['confidence' => 0.96], ['source' => 'anonymous_statistics'], ['contradictions' => ['windows']]] as $invalid) {
+            $table->update(['result' => json_encode($invalid + $ai)]);
+            $run($inputs, $hashes);
+        }
+        $this->assertDatabaseCount('property_duplicate_checks', 0);
+        $table->update(['result' => json_encode($ai)]);
+        $run($inputs, $hashes);
+        $run($inputs, $hashes);
+        $this->assertSame('archived', $copy->fresh()->publication_status);
+        $this->assertSame($original->id, $copy->fresh()->duplicate_of_property_id);
+        $this->assertTrue($this->moderation()->isPublic($original->fresh()));
+        $this->assertDatabaseCount('property_duplicate_checks', 1);
+        $this->assertDatabaseCount('employee_trust_events', 0);
+
+        $case = $copy->moderationCases()->sole();
+        $appeal = $this->moderation()->appeal($case, $agent, 'Другая квартира', $case->version);
+        $this->moderation()->approveCase($appeal, $this->duplicateAdmin(), 'Проверено', 1);
+        $run($inputs, $hashes);
+        $this->assertSame('published', $copy->fresh()->publication_status);
+        $this->assertDatabaseCount('property_duplicate_checks', 1);
+    }
+
+    public function test_inconclusive_visual_check_queues_a_second_batch_after_publication(): void
+    {
+        [$agent] = $this->users();
+        $original = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $copy = $this->publishedProperty($agent);
+        $row = DB::table('property_duplicate_checks')->sole();
+        $pair = ['id' => $original->id, 'decision' => 'clarify', 'score' => 70, 'signals' => ['house' => 20],
+            'input_hash' => \App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original),
+            'ai' => ['source' => 'automatic_interiors', 'decision' => 'same_property', 'confidence' => 0.84]];
+        $finalizer = app(\App\Jobs\FinalizePropertyDuplicateCheck::class);
+        $finalizer->handle($row, 'clarify', [$pair]);
+        $finalizer->handle($row, 'clarify', [$pair]);
+        $this->assertTrue($this->moderation()->isPublic($copy->fresh()));
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\ReviewAdditionalInteriors::class, 1);
+    }
+
     public function test_duplicate_check_holds_then_releases_only_clean_submissions(): void
     {
         [$agent, $rop] = $this->users();
