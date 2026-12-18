@@ -144,7 +144,7 @@ final class PhotoFingerprintService
                 DB::table('property_photo_fingerprints')->upsert([$data], ['property_photo_id']);
                 $row = (object) $data;
             }
-            if (! $row->is_common_image && ! in_array($row->image_type, ['facade', 'yard', 'plan', 'render', 'document', 'excluded'])) {
+            if (! $row->is_common_image && in_array($row->image_type, ['unknown', 'interior'], true)) {
                 $result[] = (array) $row;
             }
         }

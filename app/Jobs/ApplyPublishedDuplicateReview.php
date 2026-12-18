@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicateDecisionEngine;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard as Guard;
@@ -73,11 +74,7 @@ final class ApplyPublishedDuplicateReview implements ShouldQueue
                 }
                 $remaining = array_diff($remaining, $current->keys()->all());
             }
-            if ($remaining || DB::table('property_duplicate_candidates as d')
-                ->join('property_moderation_cases as c', 'c.id', '=', 'd.moderation_case_id')
-                ->whereIn('c.property_id', $ids)->whereIn('d.candidate_property_id', $ids)
-                ->where(fn ($q) => $q->whereNotNull('d.reversed_at')->orWhere(fn ($v) => $v->where('d.decision', 'not_duplicate')->whereNotNull('d.decided_by')))
-                ->exists()) {
+            if ($remaining || in_array($original->id, PriorDuplicateDecisions::cleared($copy->id), true)) {
                 return;
             }
 

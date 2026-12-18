@@ -14,7 +14,9 @@ final class CandidateFinder
     {
         $samePhotos = $this->sharedPhotos($source->id, $photos);
         $matches = collect();
-        Property::query()->whereKeyNot($source->id)->where('offer_type', $source->offer_type)
+        Property::query()->whereKeyNot($source->id)
+            ->whereNotIn('properties.id', PriorDuplicateDecisions::cleared($source->id))
+            ->where('offer_type', $source->offer_type)
             ->where(fn ($query) => $query->where(fn ($active) => $active->publicSearchable())->orWhere('publication_status', 'pending'))
             ->whereNull('duplicate_of_property_id')
             ->whereNotIn('moderation_status', ['sold', 'deleted', 'archived', 'sold_by_owner', 'rented', 'draft', 'rejected', 'denied'])

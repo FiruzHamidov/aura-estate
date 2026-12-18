@@ -28,8 +28,8 @@ final class DuplicateDecisionEngine
         if (! $pair['physical']) {
             return 'clarify';
         }
-        if ($pair['identity'] && ($pair['owner'] || $photos['interiors'] >= 2)
-            && ($photos['exact'] >= 2 || $photos['interiors'] >= 2)) {
+        // Exact files may be the same entrance, lift or courtyard. Only classified interiors count.
+        if ($pair['identity'] && $photos['interiors'] >= 2) {
             return 'duplicate';
         }
         if ($ai && $this->confirmedByInteriors($pair, $ai)) {

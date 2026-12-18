@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
 use App\Services\PropertyModeration\PropertyModerationService;
@@ -37,9 +38,10 @@ final class FinalizePropertyDuplicateCheck
 
                     return;
                 }
+                $cleared = PriorDuplicateDecisions::cleared($source->id);
                 foreach ($pairs as $pair) {
                     $target = $properties->get($pair['id']);
-                    if (! $target || DuplicatePublicationGuard::input($target) !== $pair['input_hash'] ||
+                    if (! $target || in_array($target->id, $cleared, true) || DuplicatePublicationGuard::input($target) !== $pair['input_hash'] ||
                         ($pair['decision'] === 'duplicate' && (! Property::publicSearchable()->whereKey($target->id)->exists() || $target->duplicate_of_property_id))) {
                         $this->stale($row);
                         DuplicatePublicationGuard::schedule($source, $case, true);
