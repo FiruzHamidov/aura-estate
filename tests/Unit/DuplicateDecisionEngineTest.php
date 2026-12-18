@@ -35,11 +35,21 @@ final class DuplicateDecisionEngineTest extends TestCase
         }
     }
 
+    public function test_repeated_unclassified_files_cannot_block_even_for_same_owner_and_unit(): void
+    {
+        $pair = $this->pair('Рудаки 2 кв 11', 'Рудаки 2 кв 11');
+        $pair['owner'] = true;
+        $this->assertSame('clarify', (new DuplicateDecisionEngine)->decide($pair, ['exact' => 6, 'similar' => 6, 'interiors' => 0]));
+    }
+
     public function test_near_copies_are_counted_once_and_common_images_are_ignored(): void
     {
         $a = ['property_photo_id' => 1, 'image_type' => 'interior', 'sha256' => 'a', 'phash' => '123456789abcdef0', 'dhash' => '123456789abcdef0', 'is_common_image' => false];
         $b = ['property_photo_id' => 2, 'sha256' => 'b', 'phash' => '123456789abcdef3'] + $a;
         $service = new PhotoComparisonService;
+        foreach (['yard', 'entrance', 'common_area', 'facade', 'elevator'] as $type) {
+            $this->assertSame(0, $service->compare([$a], [['image_type' => $type] + $b])['similar']);
+        }
         $result = $service->compare([$a, $a], [$b, $b]);
         $this->assertSame(1, $result['similar']);
         $this->assertSame(0, $result['exact']);

@@ -2502,6 +2502,28 @@ class PropertyModerationWorkflowTest extends TestCase
         app()->call([new \App\Jobs\CheckPropertyDuplicates($id), 'handle']);
     }
 
+    public function test_reverse_dismissal_excludes_only_the_reviewed_pair_from_both_searches(): void
+    {
+        [$agent, $rop] = $this->users();
+        $data = ['address' => 'Рудаки 10 кв 22', 'rooms' => 2, 'total_area' => 94,
+            'floor' => 8, 'total_floors' => 14, 'type_id' => 1, 'owner_phone' => '999333888'];
+        $a = $this->publishedProperty($agent, $data);
+        $b = $this->publishedProperty($agent, $data);
+        $this->enableAutomaticDuplicates();
+        $case = PropertyModerationCase::create(['property_id' => $b->id, 'type' => 'duplicate_review',
+            'status' => 'approved', 'blocking' => false, 'submitted_at' => now(), 'submitted_by' => $agent->id, 'version' => 1]);
+        $candidate = $case->duplicateCandidates()->create(['candidate_property_id' => $a->id,
+            'decision' => 'not_duplicate', 'score' => 100, 'signals' => [], 'candidate_snapshot' => []]);
+        $legacy = fn ($p) => app(PropertyDuplicateService::class)->find($p->getAttributes(), $p->id)->pluck('id');
+        $finder = app(\App\Services\PropertyDuplicate\CandidateFinder::class);
+        $this->assertTrue($legacy($a)->contains($b->id));
+        $candidate->update(['decided_by' => $rop->id]);
+        foreach ([[$a, $b], [$b, $a]] as [$source, $target]) {
+            $this->assertFalse($legacy($source)->contains($target->id));
+            $this->assertFalse($finder->find($source, [$target->id])->has($target->id));
+        }
+    }
+
     public function test_late_visual_confirmation_archives_only_the_newer_unchanged_listing_once(): void
     {
         [$agent] = $this->users();
@@ -2679,6 +2701,10 @@ class PropertyModerationWorkflowTest extends TestCase
             imagepng($im,\Illuminate\Support\Facades\Storage::disk('public')->path("$idx.png"));
             foreach ([$original,$other] as $property) $property->photos()->create(['file_path'=>"$idx.png",'position'=>$idx]);
         }
+        foreach ([$original, $other] as $property) {
+            app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class)->forProperty($property);
+        }
+        DB::table('property_photo_fingerprints')->whereIn('property_id', [$other->id, $original->id])->update(['image_type' => 'interior']);
         $this->moderation()->recordCreation($other,$agent,collect());
         $this->runCheck(1);
         $this->assertDatabaseHas('property_duplicate_checks',['decision'=>'duplicate']);
@@ -2754,7 +2780,7 @@ class PropertyModerationWorkflowTest extends TestCase
         $dir = realpath($reviewed->path(''));
         config(['property-duplicates.ai.enabled'=>true, 'services.openai.base_url'=>'https://relay.invalid',
             'services.openai.relay_shared_key'=>'fake', 'property-duplicates.ai.reviewed_dir'=>$dir]);
-        $answer = ['decision'=>'same_property','confidence'=>1,'matched_rooms'=>['kitchen','bathroom'],
+        $answer = ['private_a'=>[1,1], 'private_b'=>[1,2], 'decision'=>'same_property','confidence'=>1,'matched_rooms'=>['kitchen','bathroom'],
             'evidence'=>['plumbing','windows'],'contradictions'=>[]];
         $http = \Illuminate\Support\Facades\Http::class;
         $http::fake(['relay.invalid/*'=>$http::response(['status'=>'completed',
@@ -2782,6 +2808,8 @@ class PropertyModerationWorkflowTest extends TestCase
         $http::assertNothingSent();
         $visual = $service->review($a,$b,[],[],$calls,false,true);
         $this->assertSame('shared_interiors', $visual['source']);
+        $this->assertSame('uncertain', $visual['decision']);
+        $this->assertSame([], $visual['matched_rooms']);
         $this->assertSame('clarify', app(\App\Services\PropertyDuplicate\DuplicateDecisionEngine::class)->decide([],[],$visual));
         $http::assertSent(function ($request) {
             $images = collect($request['input'][0]['content'])->where('type','input_image');
@@ -2865,6 +2893,29 @@ class PropertyModerationWorkflowTest extends TestCase
         $http::assertSent(fn($request) => $request->url() === 'https://relay-failure.invalid/v1/responses'
             && $request->hasHeader('X-Relay-Key', 'fake-relay') && ! $request->hasHeader('Authorization'));
         $this->assertDatabaseHas('property_duplicate_ai_reviews', ['status'=>'failed','error_code'=>'http_503']);
+    }
+
+    public function test_pending_audit_runs_anonymously_when_images_are_missing_without_resolving_the_case(): void
+    {
+        [$agent] = $this->users();
+        $a = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $b = $this->publishedProperty($agent);
+        $case = $b->moderationCases()->sole();
+        $candidate = $case->duplicateCandidates()->create(['candidate_property_id' => $a->id, 'decision' => 'pending',
+            'score' => 99, 'signals' => [], 'candidate_snapshot' => []]);
+        config(['property-duplicates.ai.enabled' => true, 'property-duplicates.ai.auto_redact' => true,
+            'services.openai.base_url' => 'https://relay.invalid', 'services.openai.relay_shared_key' => 'fake']);
+        $http = \Illuminate\Support\Facades\Http::class;
+        $answer = ['decision' => 'same_property', 'confidence' => 1, 'matched_rooms' => [], 'evidence' => [], 'contradictions' => []];
+        $http::fake(['relay.invalid/*' => $http::response(['status' => 'completed',
+            'output' => [['content' => [['type' => 'output_text', 'text' => json_encode($answer)]]]]])]);
+        $this->artisan('properties:duplicate-audit pending')->assertSuccessful();
+        $http::assertSentCount(1);
+        $this->assertSame('pending', $candidate->fresh()->decision);
+        $this->assertSame('open', $case->fresh()->status);
+        $this->assertSame('pending', $b->fresh()->publication_status);
+        \Illuminate\Support\Facades\Queue::assertNotPushed(\App\Jobs\ApplyPublishedDuplicateReview::class);
     }
 
     public function test_duplicate_batch_is_read_only_by_default_and_recovers_only_stalled_jobs(): void
