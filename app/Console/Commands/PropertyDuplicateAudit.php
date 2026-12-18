@@ -6,13 +6,15 @@ use App\Jobs\GeneratePropertyPhotoFingerprints;
 use App\Models\Property;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
+use App\Services\PropertyDuplicate\PhotoFingerprintService;
+use App\Services\PropertyDuplicate\PropertyDuplicateAIService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 final class PropertyDuplicateAudit extends Command
 {
-    protected $signature = 'properties:duplicate-audit {action=report : report, index, shadow, recover} {--after=0} {--limit=100}';
+    protected $signature = 'properties:duplicate-audit {action=report : report, index, shadow, recover, pending} {--after=0} {--limit=100}';
 
     protected $description = 'Статистика и пакетная проверка объявлений без массового изменения публикаций';
 
@@ -35,8 +37,41 @@ final class PropertyDuplicateAudit extends Command
 
             return self::SUCCESS;
         }
-        if (! DuplicatePublicationGuard::enabled() || ! in_array($action, ['shadow', 'index', 'recover'], true)) {
+        if (! DuplicatePublicationGuard::enabled() || ! in_array($action, ['shadow', 'index', 'recover', 'pending'], true)) {
             return self::INVALID;
+        }
+        if ($action === 'pending') {
+            if (! config('property-duplicates.ai.enabled') || ! config('property-duplicates.ai.auto_redact')) {
+                return self::FAILURE;
+            }
+            // Explicit audit only. Include historical closed listings without reopening any case.
+            $items = DB::table('property_duplicate_candidates as d')
+                ->join('property_moderation_cases as c', 'c.id', '=', 'd.moderation_case_id')
+                ->where('c.type', 'duplicate_review')->where('c.status', 'open')->where('d.decision', 'pending')
+                ->where('d.id', '>', $after)->orderBy('d.id')->limit($limit)
+                ->get(['d.id', 'c.property_id', 'd.candidate_property_id']);
+            $photos = app(PhotoFingerprintService::class);
+            $ai = app(PropertyDuplicateAIService::class);
+            $missing = 0;
+            foreach ($items as $item) {
+                $a = Property::find($item->property_id);
+                $b = Property::find($item->candidate_property_id);
+                $calls = 0;
+                $result = null;
+                if ($a && $b) {
+                    $left = $photos->forProperty($a);
+                    $right = $photos->forProperty($b);
+                    $result = $ai->review($a, $b, $left, $right, $calls, applyPublished: false);
+                    if (! $result && ! $calls) {
+                        $result = $ai->review($a, $b, $left, $right, $calls, anonymous: true, applyPublished: false);
+                    }
+                }
+                $missing += (int) ! $result;
+                $this->line(json_encode(['candidate_id' => $item->id, 'property' => $item->property_id,
+                    'other' => $item->candidate_property_id, 'result' => $result], JSON_THROW_ON_ERROR));
+            }
+
+            return $missing ? self::FAILURE : self::SUCCESS;
         }
         if ($action === 'recover') {
             if (! DuplicatePublicationGuard::enforce()) {

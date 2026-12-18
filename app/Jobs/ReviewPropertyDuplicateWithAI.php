@@ -16,7 +16,7 @@ final class ReviewPropertyDuplicateWithAI
         }
 
         $before = $calls;
-        $vision = $this->service->review($source, $other, $left, $right, $calls);
+        $vision = $this->service->review($source, $other, $left, $right, $calls, applyPublished: false);
         if ($vision || $calls !== $before) {
             return $vision;
         }

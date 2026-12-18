@@ -43,12 +43,6 @@ final class CheckPropertyDuplicates implements ShouldQueue
         $known = app(\App\Services\PropertyDuplicateService::class)->find($source->getAttributes(), $source->id)->pluck('id')->all();
         $images = $photos->forProperty($source);
         $matches = $finder->find($source, $known, $images);
-        // Do not automatically reinstate a match dismissed by a human or reversed on appeal.
-        $cleared = DB::table('property_duplicate_candidates as d')
-            ->join('property_moderation_cases as c', 'c.id', '=', 'd.moderation_case_id')
-            ->where('c.property_id', $source->id)->whereIn('d.candidate_property_id', $matches->keys())
-            ->where(fn ($q) => $q->whereNotNull('d.reversed_at')->orWhere(fn ($v) => $v->where('d.decision', 'not_duplicate')->whereNotNull('d.decided_by')))
-            ->pluck('d.candidate_property_id')->all();
         $pairs = [];
         $aiCalls = 0;
         $visualAttempts = 0;
@@ -68,10 +62,6 @@ final class CheckPropertyDuplicates implements ShouldQueue
                 $allowExternal = $visualAttempts++ < 2;
             }
             $pair = $compare->handle($source, $other, $images, $match, $aiCalls, $allowExternal);
-            if (in_array($other->id, $cleared) && $pair['decision'] === 'duplicate') {
-                $pair['decision'] = 'clarify';
-                $pair['prior_review'] = true;
-            }
             $pairs[] = $pair;
         }
         $decision = match (true) {

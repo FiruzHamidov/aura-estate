@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
@@ -23,7 +24,8 @@ final class PropertyDuplicateService
             ->where('offer_type', $data['offer_type'] ?? 'sale');
 
         if ($excludePropertyId !== null) {
-            $query->whereKeyNot($excludePropertyId);
+            $query->whereKeyNot($excludePropertyId)
+                ->whereNotIn('properties.id', PriorDuplicateDecisions::cleared($excludePropertyId));
         }
 
         $this->applyCandidateFilter($query, $data);

@@ -15,7 +15,9 @@ final class PhotoComparisonService
         $pairs = [];
         foreach ($first as $a) {
             foreach ($second as $b) {
-                if ($a['is_common_image'] || $b['is_common_image']) {
+                if ($a['is_common_image'] || $b['is_common_image']
+                    || ! in_array($a['image_type'], ['unknown', 'interior'], true)
+                    || ! in_array($b['image_type'], ['unknown', 'interior'], true)) {
                     continue;
                 }
                 $p = $this->distance($a['phash'], $b['phash']);
