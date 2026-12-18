@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\DuplicateProgress;
 use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
@@ -30,6 +31,7 @@ final class FinalizePropertyDuplicateCheck
 
                 return;
             }
+            $additional = false;
             if ($row->mode === 'enforce') {
                 if (! DuplicatePublicationGuard::enforce() || ! $case || $case->property_id != $source->id || $case->type !== 'duplicate_review' ||
                     ! $case->blocking || $case->status !== 'open' || $source->publication_status !== 'pending' || $source->requiresExplicitReopening()
@@ -49,15 +51,16 @@ final class FinalizePropertyDuplicateCheck
                         return;
                     }
                 }
-                app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id);
+                $additional = $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors');
+                app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id, $additional);
             }
             $confidence = collect($pairs)->where('decision', $decision)->max('ai.confidence');
             DB::table('property_duplicate_checks')->where('id', $row->id)->update([
                 'status' => $decision === 'failed' ? 'failed' : 'completed', 'decision' => $decision, 'confidence' => $confidence,
                 'evidence' => json_encode($pairs, JSON_THROW_ON_ERROR), 'updated_at' => now(), 'completed_at' => now(),
             ]);
-            if ($row->mode === 'enforce' && $decision === 'clarify' && $source->publication_status === 'published'
-                && collect($pairs)->contains('ai.source', 'automatic_interiors')) {
+            if ($additional) {
+                DuplicateProgress::stage($row->id, 'additional');
                 ReviewAdditionalInteriors::dispatch($row->id)->onQueue(config('property-duplicates.queue'))->afterCommit();
             }
         }, 3);

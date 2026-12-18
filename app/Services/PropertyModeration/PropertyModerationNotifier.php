@@ -42,7 +42,9 @@ final class PropertyModerationNotifier
         $recipients = $opened
             ? $this->moderators($property)->concat($this->owners($property))
             : $this->owners($property);
-        if (in_array($event, ['duplicate_confirmed', 'duplicate_merged'], true)) {
+        $duplicateResult = in_array($event, ['duplicate_check_passed', 'duplicate_confirmed', 'duplicate_check_failed',
+            'duplicate_clarification_required'], true);
+        if (in_array($event, ['duplicate_confirmed', 'duplicate_merged', 'duplicate_check_passed'], true)) {
             $recipients = $recipients->concat($this->moderators($property));
         }
         if ($event === 'moderation_appealed' && $case?->parent_case_id) {
@@ -55,10 +57,19 @@ final class PropertyModerationNotifier
         if ($case && ($case->type === PropertyModerationCase::TYPE_DUPLICATE || $case->parentCase?->type === PropertyModerationCase::TYPE_DUPLICATE)) {
             $recipients = $recipients->filter(fn (User $user) => app(PropertyModerationAccess::class)
                 ->duplicateAdmin($user, $case->type === PropertyModerationCase::TYPE_APPEAL ? 'override' : 'resolve')
-                || in_array($user->id, [$property->created_by, $property->agent_id, $case->submitted_by], true));
+                || ($duplicateResult && $user->hasPermission('properties.duplicates.view')
+                    && app(PropertyModerationAccess::class)->canModerate($user, $property))
+                || in_array($user->id, [$property->created_by, $property->agent_id, $property->co_owner_user_id, $case->submitted_by], true));
         }
         $recipients = $recipients->unique('id')->values();
         $title = $opened ? 'Объявление требует решения' : 'Решение по объявлению';
+        $title = match ($event) {
+            'duplicate_check_passed' => 'Дублей не найдено',
+            'duplicate_confirmed' => 'Дубль подтверждён',
+            'duplicate_check_failed' => 'Нужна проверка администратора',
+            'duplicate_clarification_required' => 'Есть похожие объявления',
+            default => $title,
+        };
         $body = $opened
             ? 'Объявление #'.$property->id.' поступило в очередь модерации.'
             : 'Статус объявления #'.$property->id.' изменён.';
@@ -66,8 +77,8 @@ final class PropertyModerationNotifier
         $body = match ($event) {
             'duplicate_check_passed' => "Проверка объявления #{$property->id} завершена. Дубли не обнаружены.",
             'duplicate_clarification_required' => "Объявление #{$property->id}. Дубль не подтверждён. Сверьте совпавшие характеристики и фотографии. Проверка дублей не препятствует публикации.",
-            'duplicate_check_failed' => "Проверка объявления #{$property->id} передана администратору.",
-            'duplicate_confirmed' => "Публикация объявления #{$property->id} заблокирована как дубль. Решение можно оспорить.",
+            'duplicate_check_failed' => "Автоматическая проверка объявления №{$property->id} не завершилась. Решение примет администратор.",
+            'duplicate_confirmed' => "Объявление №{$property->id} заблокировано как дубль. Откройте карточку, чтобы посмотреть совпадения.",
             default => $body,
         };
         foreach ($recipients as $recipient) {
