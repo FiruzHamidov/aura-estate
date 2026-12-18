@@ -54,6 +54,10 @@ final class FinalizePropertyDuplicateCheck
                 'status' => $decision === 'failed' ? 'failed' : 'completed', 'decision' => $decision, 'confidence' => $confidence,
                 'evidence' => json_encode($pairs, JSON_THROW_ON_ERROR), 'updated_at' => now(), 'completed_at' => now(),
             ]);
+            if ($row->mode === 'enforce' && $decision === 'clarify' && $source->publication_status === 'published'
+                && collect($pairs)->contains('ai.source', 'automatic_interiors')) {
+                ReviewAdditionalInteriors::dispatch($row->id)->onQueue(config('property-duplicates.queue'))->afterCommit();
+            }
         }, 3);
     }
 }

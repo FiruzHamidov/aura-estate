@@ -32,8 +32,7 @@ final class DuplicateDecisionEngine
             && ($photos['exact'] >= 2 || $photos['interiors'] >= 2)) {
             return 'duplicate';
         }
-        if ($ai && $ai['confidence'] >= 0.97 && ! $ai['contradictions'] && count(array_unique($ai['matched_rooms'])) >= 2 && count(array_unique($ai['evidence'])) >= 2 &&
-            isset($pair['signals']['house'],$pair['signals']['total_floors']) && $ai['decision'] === 'same_property') {
+        if ($ai && $this->confirmedByInteriors($pair, $ai)) {
             return 'duplicate';
         }
         if ($ai && $ai['decision'] === 'different_property' && $ai['confidence'] >= 0.98 && count($ai['contradictions']) >= 2 &&
@@ -42,5 +41,13 @@ final class DuplicateDecisionEngine
         }
 
         return 'clarify';
+    }
+
+    public function confirmedByInteriors(array $pair, array $ai): bool
+    {
+        return ! $pair['conflicts'] && $pair['physical'] && isset($pair['signals']['house'], $pair['signals']['total_floors'])
+            && ! in_array($ai['source'] ?? null, ['shared_interiors', 'anonymous_statistics'], true)
+            && $ai['decision'] === 'same_property' && $ai['confidence'] >= 0.97 && ! $ai['contradictions']
+            && count(array_unique($ai['matched_rooms'])) >= 2 && count(array_unique($ai['evidence'])) >= 2;
     }
 }
