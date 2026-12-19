@@ -141,6 +141,8 @@ class CancelledDepositReportTest extends \Tests\TestCase
         $this->seedCancellations();
         Sanctum::actingAs(User::findOrFail(101));
         DB::table('properties')->insert(['id'=>1, 'created_by'=>201, 'agent_id'=>203]);
+        $this->getJson(self::REPORT.'&per_page=20')->assertOk()->assertJsonPath('per_page', 20);
+        $this->getJson(self::REPORT.'&per_page=999')->assertUnprocessable();
         foreach (['', '&export=1'] as $suffix) {
             $this->getJson(self::REPORT.$suffix)->assertOk()
                 ->assertJsonPath('data.0.listing_creator_id', 201)

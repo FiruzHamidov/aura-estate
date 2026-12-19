@@ -343,6 +343,9 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
             $response = $this->getJson('/api/my-properties?'.$mode.$period)->assertOk();
             $this->assertEqualsCanonicalizing([$soldInMarch, $newInMarch, $depositInMarch], array_column($response->json('data'), 'id'));
         }
+        $subset = $this->getJson('/api/my-properties?report_context=1&report_property_ids='.$newInMarch.','.$depositInMarch)->assertOk();
+        $this->assertEqualsCanonicalizing([$newInMarch, $depositInMarch], array_column($subset->json('data'), 'id'));
+        $this->getJson('/api/my-properties?report_property_ids=1,bad')->assertUnprocessable();
         $generic = $this->getJson('/api/my-properties?branch_id=3&date_from=2026-03-01&date_to=2026-03-31')->assertOk();
         $this->assertSame([$newInMarch], array_column($generic->json('data'), 'id'));
         $allTime = $this->getJson('/api/my-properties?report_context=1&branch_id=3')->assertOk();
