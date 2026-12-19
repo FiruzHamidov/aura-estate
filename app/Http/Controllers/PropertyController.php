@@ -3705,12 +3705,32 @@ class PropertyController extends Controller
             // 1️⃣ Обновляем сам объект
             $locked->fill($payload);
             $commissionPolicy = app(\App\Services\SaleCommissionPolicy::class);
-            if ($locked->moderation_status === 'sold' && Schema::hasColumn('properties', 'sale_commission_participants') && $request->has('agents')) {
-                abort_unless($this->canAssignDealUser($user), 403, 'Недостаточно прав для изменения участников продажи.');
-                $locked->sale_commission_participants = json_encode(array_values(array_filter($request->input('agents', []) ?? [], fn ($agent) => ! empty($agent['agent_id']))), JSON_THROW_ON_ERROR);
+            $rental = $locked->moderation_status === 'rented';
+            $commissionDeal = $rental || $locked->moderation_status === 'sold';
+            if ($commissionDeal && Schema::hasColumn('properties', 'sale_commission_participants')) {
+                if ($locked->isDirty('moderation_status')) {
+                    $locked->sale_commission_participants = null;
+                }
+                if ($request->has('agents')) {
+                    abort_unless($this->canAssignDealUser($user), 403, 'Недостаточно прав для изменения участников сделки.');
+                    $rows = $request->input('agents') ?? [];
+                    if ($rental) {
+                        if ($legacyRental || $locked->received_commission_amount === null) {
+                            throw \Illuminate\Validation\ValidationException::withMessages(['agents' => 'Для распределения укажите полную полученную комиссию.']);
+                        }
+                        $closer = app(\App\Services\SalesAttributionService::class)->primarySellerId($locked);
+                        $rows = array_map(fn ($row) => [
+                            'agent_id' => (int) $row['agent_id'],
+                            'role' => (int) $row['agent_id'] === $closer ? 'main' : 'assistant',
+                            'commission_amount' => $row['commission_amount'] ?? null,
+                            'commission_currency' => 'TJS',
+                        ], $rows);
+                    }
+                    $locked->sale_commission_participants = json_encode(array_values($rows), JSON_THROW_ON_ERROR);
+                }
             }
             $commissionPolicy->prepare($locked);
-            if ($locked->moderation_status === 'sold' && $locked->sale_commission_policy) {
+            if ($commissionDeal && $locked->sale_commission_policy) {
                 // Older clients and employees without assignment rights retain automatic allocation.
                 // Explicitly submitted empty/incomplete rosters must never silently fall back.
                 $automatic = ! $request->has('agents') && $commissionPolicy->manualParticipants($locked) === [];
@@ -3723,7 +3743,12 @@ class PropertyController extends Controller
                     ], $commissionPolicy->calculate($locked)['participant_commissions']), JSON_THROW_ON_ERROR);
                 }
                 $commissionPolicy->validateParticipants($locked, required: true);
-                if ($automatic) $locked->sale_commission_participants = $originalParticipants;
+                if ($automatic) {
+                    $locked->sale_commission_participants = $originalParticipants;
+                } elseif ($rental && count($commissionPolicy->manualParticipants($locked)) === 1) {
+                    // A sole closer always gets the pool, including after future fee corrections.
+                    $locked->sale_commission_participants = null;
+                }
             }
             $locked->save();
 
