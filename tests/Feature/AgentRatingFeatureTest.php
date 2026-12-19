@@ -549,6 +549,14 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $rental = $this->property(['moderation_status' => 'rented', 'company_commission_amount' => null]);
         $this->participant($rental, $this->agent, null);
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11&kind=sale')->assertOk()->json('metrics'))->keyBy('key');
+        self::assertSame('complete', $metrics['deals']['status']);
+        self::assertSame('complete', $metrics['revenue']['status']);
+        $this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()
+            ->assertJsonPath('undated_closings.sale', 1)->assertJsonPath('undated_closings.rental', 0)
+            ->assertJsonPath('metrics.1.label', 'Закрытые сделки');
+        $this->getJson('/api/agent-dashboard?month=2026-11&kind=rental')->assertOk()
+            ->assertJsonPath('undated_closings.sale', 0)->assertJsonPath('metrics.1.label', 'Арендные сделки')
+            ->assertJsonPath('metrics.0.status', 'partial');
         self::assertSame([$p->id], array_column($metrics['deals']['listings'], 'property_id'));
         self::assertCount($metrics['deals']['value'], $metrics['deals']['listings']);
         self::assertSame($metrics['revenue']['value'], array_sum(array_column($metrics['revenue']['listings'], 'amount_minor')));
