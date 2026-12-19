@@ -112,7 +112,7 @@ final class ClientCatalogController extends Controller
             'data' => $page->getCollection()->map(fn (Client $client) => $this->clientPayload($client, $list === 'unattended', $request->user()))->values(),
             'meta' => ['list' => $list, 'total' => $page->total(), 'current_page' => $page->currentPage(),
                 'last_page' => $page->lastPage(), 'per_page' => $page->perPage(),
-                'inactive_days' => null],
+                'inactive_days' => null, 'protection_days' => \App\Services\Crm\ClientCatalogService::PROTECTION_DAYS],
         ])->header('Cache-Control', 'private, no-store');
     }
 
