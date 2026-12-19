@@ -3646,7 +3646,12 @@ class PropertyController extends Controller
                     $payload[$field] = $request->input($field);
                 }
             }
-            if ($request->deal_status === 'sold' && Schema::hasColumn('properties', 'received_commission_amount')) {
+            // Historical rentals stored only the company's income. Do not split
+            // that net value again when editing a legacy contract.
+            $legacyRental = $request->deal_status === 'rented' && $locked->moderation_status === 'rented'
+                && ! $locked->sale_commission_policy && ! $request->has('received_commission_amount');
+            if (in_array($request->deal_status, ['sold', 'rented'], true) && ! $legacyRental
+                && Schema::hasColumn('properties', 'received_commission_amount')) {
                 $payload['received_commission_amount'] = $request->input('received_commission_amount', $request->input('company_commission_amount'));
                 $payload['received_commission_currency'] = $request->input('received_commission_currency', $request->input('company_commission_currency'));
                 // Older clients echo the displayed company share when editing other fields.
@@ -3717,8 +3722,8 @@ class PropertyController extends Controller
             $locked->save();
 
             // 2️⃣ Агенты — заменяем только если клиент прислал список
-            if ($locked->moderation_status === 'sold' && $locked->sale_commission_policy) {
-                app(\App\Services\SaleCommissionPolicy::class)->syncParticipants($locked);
+            if (in_array($locked->moderation_status, ['sold', 'rented'], true) && $locked->sale_commission_policy) {
+                $commissionPolicy->syncParticipants($locked);
             } elseif ($request->has('agents')) {
                 $locked->saleAgents()->sync($this->saleAgentsSyncPayload($request->input('agents', [])));
             }
