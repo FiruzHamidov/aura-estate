@@ -151,6 +151,7 @@ class PropertyObserver
                 );
             }
 
+            app(\App\Services\DepositHistory::class)->record($propertyLog, $original, $property->getAttributes());
             app(\App\Services\CancelledDepositRecorder::class)->record($propertyLog, $original);
             app(\App\Services\DepositCustody::class)->archive($property, $original);
             $this->recordChangedHistory($property, $changes);

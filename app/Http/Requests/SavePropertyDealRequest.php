@@ -46,6 +46,8 @@ class SavePropertyDealRequest extends FormRequest
             // The deal transaction verifies the selected buyer while acquiring its write lock.
             'buyer_client_id' => ['nullable', 'integer', 'min:1'],
 
+            'has_deposit' => ['sometimes', 'boolean', Rule::prohibitedIf(fn () => !in_array($this->input('deal_status'), ['sold', 'rented'], true))],
+            'rental_security_amount' => ['nullable', 'numeric', 'decimal:0,2', 'min:0', 'max:999999999999.99', 'prohibited_unless:deal_status,rented'],
             'deposit_amount' => 'required_if:deal_status,deposit|numeric|min:0.01',
             'deposit_currency' => 'required_if:deal_status,deposit|in:TJS,USD',
             'deposit_received_at' => 'required_if:deal_status,deposit|date',
@@ -98,6 +100,14 @@ class SavePropertyDealRequest extends FormRequest
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
+            if ($this->has('has_deposit')) {
+                foreach (['deposit_amount', 'deposit_currency', 'deposit_received_at', 'money_holder'] as $key) {
+                    if ($this->boolean('has_deposit') && !$this->filled($key)) $validator->errors()->add($key, 'Заполните данные залога.');
+                }
+                if (!$this->boolean('has_deposit') && $this->hasAny(['deposit_amount', 'deposit_currency', 'deposit_received_at', 'deposit_taken_at', 'deposit_user_id'])) {
+                    $validator->errors()->add('has_deposit', 'Для сделки без залога исключите данные залога.');
+                }
+            }
             $rows = $this->input('agents', []);
             if (! is_array($rows)) return;
             $teams = collect($rows)->contains(fn ($row) => is_array($row) && isset($row['team']));

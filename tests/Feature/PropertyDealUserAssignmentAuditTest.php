@@ -987,10 +987,54 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertFalse(Property::publicSearchable()->whereKey($property->id)->exists());
     }
 
+    public function test_direct_closing_can_omit_a_deposit_and_record_rental_security_separately(): void
+    {
+        [, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_19_210000_record_deposit_events.php'))->up();
+        $property->forceFill(['offer_type' => 'rent'])->saveQuietly();
+        $url = '/api/properties/'.$property->id.'/deal';
+        $payload = $this->salePayload(['version' => 1, 'deal_status' => 'rented', 'has_deposit' => false, 'rental_security_amount' => 600]);
+        $this->postJson($url, $payload + ['deposit_amount' => 600])->assertUnprocessable();
+        $this->postJson($url, array_replace($payload, ['has_deposit' => true]))->assertUnprocessable();
+        $this->postJson($url, $payload)->assertOk();
+        $this->assertNull($property->refresh()->deposit_received_at);
+        $this->assertEquals(600, $property->rental_security_amount);
+        $this->assertDatabaseCount('property_deposit_events', 0);
+    }
+
+    public function test_direct_sale_with_deposit_records_receipt_and_credit_once(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_19_210000_record_deposit_events.php'))->up();
+        $url = '/api/properties/'.$property->id.'/deal';
+        $payload = $this->salePayload(['version' => 1, 'has_deposit' => true, 'deposit_amount' => 500,
+            'deposit_received_at' => '2026-05-01', 'deposit_currency' => 'TJS', 'money_holder' => 'company']);
+        $this->postJson($url, ['deposit_received_at' => '2099-10-31'] + $payload)->assertUnprocessable();
+        $this->postJson($url, $payload)->assertOk();
+        $this->assertEquals($actor->id, $property->refresh()->deposit_user_id);
+        $this->assertTrue((bool) $property->deposit_confirmed);
+        $this->assertSame(['received', 'credited'], DB::table('property_deposit_events')->orderBy('id')->pluck('event')->all());
+    }
+
+    public function test_receipt_is_preserved_on_closing_and_not_duplicated_on_correction(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_19_210000_record_deposit_events.php'))->up();
+        $url = '/api/properties/'.$property->id.'/deal';
+        $this->postJson($url, $this->depositPayload(['version' => 1]))->assertOk();
+        $this->postJson($url, $this->salePayload(['version' => 2, 'has_deposit' => false]))->assertUnprocessable();
+        $this->postJson($url, $this->salePayload(['version' => 2]))->assertOk();
+        $this->postJson($url, $this->salePayload(['version' => 3, 'status_comment' => 'Correction']))->assertOk();
+        $this->assertEquals($actor->id, $property->refresh()->deposit_user_id);
+        $this->assertEquals(1000, $property->deposit_amount);
+        $this->assertSame(['received', 'credited'], DB::table('property_deposit_events')->orderBy('id')->pluck('event')->all());
+    }
+
     public function test_cancelling_deposit_restores_available_state_and_clears_current_deposit(): void
     {
         [, $property] = $this->workflowFixture();
         (require database_path('migrations/2026_12_12_150000_create_cancelled_deposits.php'))->up();
+        (require database_path('migrations/2026_12_19_210000_record_deposit_events.php'))->up();
         $this->postJson('/api/properties/'.$property->id.'/deal', $this->depositPayload(['version' => 1]))->assertOk();
         $this->postJson('/api/properties/'.$property->id.'/deal', ['deal_status' => 'available', 'version' => 2])->assertOk();
         $property->refresh();
@@ -1007,6 +1051,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertSame('pending', $property->fresh()->moderation_status);
         $this->assertSame('pending', $property->fresh()->publication_status);
         $this->assertSame(2, DB::table('cancelled_deposits')->where('property_id', $property->id)->count());
+        $this->assertSame(['received', 'cancelled', 'received', 'cancelled'], DB::table('property_deposit_events')->orderBy('id')->pluck('event')->all());
         app(\App\Services\CancelledDepositRecorder::class)->backfill();
         $this->assertSame(2, DB::table('cancelled_deposits')->where('property_id', $property->id)->count());
         $snapshot = json_decode(DB::table('cancelled_deposits')->first()->snapshot, true);

@@ -353,7 +353,7 @@ class PropertyController extends Controller
     {
         return [
             'deal_status', 'status_comment', 'buyer_client_id', 'buyer_full_name',
-            'buyer_phone', 'deposit_amount', 'deposit_currency', 'deposit_received_at',
+            'has_deposit', 'rental_security_amount', 'buyer_phone', 'deposit_amount', 'deposit_currency', 'deposit_received_at',
             'deposit_taken_at', 'deposit_user_id', 'money_holder', 'money_received_at',
             'contract_signed_at', 'company_expected_income', 'company_expected_income_currency',
             'company_commission_amount', 'company_commission_currency', 'received_commission_amount', 'received_commission_currency', 'actual_sale_price',
@@ -516,6 +516,10 @@ class PropertyController extends Controller
             $refreshState = $this->listingDateRefreshState($property);
             $payload['capabilities'] = $this->propertyCapabilities($authUser, $property, $refreshState);
             if ($payload['capabilities']['can_manage_deal']) {
+                if (!\App\Support\ClientPresentation::enabled()) {
+                    $payload['deposit_confirmed'] = $property->deposit_confirmed === null ? null : (bool) $property->deposit_confirmed;
+                    $payload['rental_security_amount'] = $property->rental_security_amount;
+                }
                 $payload['moderation_version'] = $property->moderation_version;
                 if ($includeAuthContacts) {
                     // A live relation hidden by group permissions is not a deleted buyer.
@@ -3687,8 +3691,25 @@ class PropertyController extends Controller
                     $payload['received_commission_currency'] = $locked->received_commission_currency;
                 }
             }
-            if ($request->has('deposit_user_id') || $isDepositStatus) {
+            $hadDeposit = $locked->deposit_received_at || $locked->deposit_taken_at || $locked->deal_status === 'deposit' || $locked->moderation_status === 'deposit';
+            if ($request->has('has_deposit') && !$request->boolean('has_deposit') && $hadDeposit) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['has_deposit' => 'У объекта уже есть залог. Сначала оформите отмену.']);
+            }
+            $newDeposit = !$hadDeposit && ($isDepositStatus || ($isSaleStatus && $request->filled('deposit_received_at')));
+            if ($newDeposit && \Carbon\CarbonImmutable::parse($request->input('deposit_received_at'), 'Asia/Dushanbe')->isAfter(now('Asia/Dushanbe')->endOfDay())) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['deposit_received_at' => 'Дата получения залога не может быть в будущем.']);
+            }
+            if ($request->filled('deposit_user_id') || $newDeposit) {
                 $payload['deposit_user_id'] = $request->input('deposit_user_id') ?? $user->id;
+            }
+            if (Schema::hasColumn('properties', 'deposit_confirmed')) {
+                if ($cancelDeposit) $payload['deposit_confirmed'] = null;
+                elseif ($isDepositStatus || $request->has('has_deposit')) {
+                    $payload['deposit_confirmed'] = $isDepositStatus || $request->boolean('has_deposit');
+                }
+                if ($request->deal_status === 'rented' && $request->has('rental_security_amount')) {
+                    $payload['rental_security_amount'] = $request->input('rental_security_amount');
+                }
             }
 
             if ($locked->buyer_client_id && ! $request->filled('buyer_client_id')

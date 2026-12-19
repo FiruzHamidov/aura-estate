@@ -120,6 +120,58 @@ class KpiConsistencyFeatureTest extends TestCase
         (require database_path('migrations/2026_11_26_120000_add_sale_credits_to_kpi_result_facts.php'))->up();
     }
 
+    public function test_deposit_metrics_match_across_dashboard_and_report(): void
+    {
+        [$admin, $agent, $branch, $group] = $this->fixture();
+        $this->employeeIncomeProperties();
+        Schema::table('properties', function (Blueprint $t) {
+            $t->unsignedBigInteger('deposit_user_id')->nullable();
+            $t->decimal('deposit_amount', 15, 2)->nullable();
+            $t->timestamp('deposit_taken_at')->nullable();
+            $t->boolean('deposit_confirmed')->nullable();
+            $t->string('deal_status')->nullable();
+            $t->unsignedBigInteger('buyer_client_id')->nullable();
+            $t->string('buyer_phone')->nullable();
+        });
+        Schema::table('branches', fn (Blueprint $t) => $t->boolean('is_hidden')->default(false));
+        (require database_path('migrations/2026_12_12_150000_create_cancelled_deposits.php'))->up();
+        \DB::table('cancelled_deposits')->insert(['property_log_id' => 5, 'property_id' => 7, 'branch_id' => $branch->id,
+            'cancelled_at' => '2026-10-15', 'snapshot' => json_encode(['property' => ['offer_type' => 'rent']])]);
+        $inactive = User::create(['name' => 'Former', 'phone' => '900990006', 'role_id' => $agent->role_id,
+            'branch_id' => $branch->id, 'branch_group_id' => $group->id]);
+        \DB::table('users')->where('id', $inactive->id)->update(['status' => 'inactive']);
+        $base = ['created_by' => $admin->id, 'agent_id' => $admin->id, 'sale_user_id' => $admin->id,
+            'branch_id' => $branch->id, 'branch_group_id' => $group->id, 'deposit_user_id' => $agent->id,
+            'deposit_received_at' => '2026-10-10', 'deposit_amount' => 100, 'moderation_status' => 'sold',
+            'sold_at' => '2026-11-03', 'created_at' => '2026-09-01'];
+        foreach ([
+            [], ['moderation_status' => 'deposit', 'sold_at' => null], ['deposit_user_id' => $inactive->id],
+            ['moderation_status' => 'rented', 'offer_type' => 'rent', 'deposit_received_at' => null,
+                'deposit_taken_at' => '2026-10-30', 'deposit_user_id' => null],
+            ['deposit_amount' => 0], ['deposit_received_at' => '2026-11-02'],
+            ['moderation_status' => 'deleted'], ['moderation_status' => 'approved'], ['deposit_confirmed' => false],
+        ] as $changes) {
+            \DB::table('properties')->insert($changes + $base);
+        }
+        $url = '/api/reports/employees?date_from=2026-10-01&date_to=2026-10-31';
+        foreach (['all' => [3, 1], 'sale' => [2, 1], 'rental' => [1, 0]] as $kind => [$received, $active]) {
+            $filter = $kind === 'all' ? '' : '&offer_type='.($kind === 'sale' ? 'sale' : 'rent');
+            $rows = $this->getJson($url.$filter)->assertOk()->assertJsonPath('totals.deposits', $received)
+                ->assertJsonPath('totals.active_deposits', $active)->json('data');
+            $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-10&kind='.$kind)->assertOk()->json('metrics'))->keyBy('key');
+            self::assertSame($kind === 'sale' ? 0 : 1, $metrics['cancelled_deposits']['value']);
+            self::assertSame($received, $metrics['deposits']['value']);
+            self::assertSame($active, $metrics['active_deposits']['value']);
+            self::assertCount($received, collect($rows)->pluck('deposit_records')->collapse());
+        }
+        $this->getJson($url.'&agent_id='.$agent->id)->assertOk()->assertJsonPath('totals.deposits', 2);
+        $this->getJson($url.'&include_inactive=1')->assertOk()->assertJsonPath('totals.deposits', 4);
+        Sanctum::actingAs($agent);
+        $own = collect($this->getJson('/api/agent-dashboard?month=2026-10')->assertOk()->json('metrics'))->keyBy('key');
+        self::assertSame(2, $own['deposits']['value']);
+        self::assertFalse($own->has('cancelled_deposits'));
+    }
+
     private function employeeIncomeProperties(): void
     {
         $this->employeeReportProperties();

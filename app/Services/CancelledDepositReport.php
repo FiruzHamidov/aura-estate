@@ -94,13 +94,18 @@ final class CancelledDepositReport
         return $phone !== null && $phone === InternationalPhone::e164($sale->buyer_phone);
     }
 
-    public function build(User $actor, array $filters): array
+    public function events(User $actor, array $filters): Collection
     {
         $query = $this->accessibleQuery($actor);
         $from = Carbon::parse($filters['date_from'], 'Asia/Dushanbe')->startOfDay()->setTimezone(config('app.timezone'));
         $to = Carbon::parse($filters['date_to'], 'Asia/Dushanbe')->endOfDay()->setTimezone(config('app.timezone'));
         $events = $query->whereBetween('cancelled_at', [$from, $to])->orderByDesc('cancelled_at')->orderByDesc('id')->get();
-        $facts = $this->excludeSalesToDepositors($events)
+        return $this->excludeSalesToDepositors($events);
+    }
+
+    public function build(User $actor, array $filters): array
+    {
+        $facts = $this->events($actor, $filters)
             ->map(function ($row) {
                 $snapshot = json_decode($row->snapshot, true);
                 return array_merge($snapshot, ['id' => $row->id, 'property_id' => $row->property_id,

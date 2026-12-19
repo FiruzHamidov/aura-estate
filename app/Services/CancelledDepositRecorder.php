@@ -9,18 +9,28 @@ use Illuminate\Support\Facades\{DB, Schema};
 /** Immutable cancellation events, keyed by their audit entry (safe to replay). */
 final class CancelledDepositRecorder
 {
+    public static function isCancellation(array $before, array $after): bool
+    {
+        if (($before['deal_status'] ?? null) === ($after['deal_status'] ?? null)
+            && ($before['moderation_status'] ?? null) === ($after['moderation_status'] ?? null)) {
+            return false;
+        }
+        // A moderation review can change the publication state while the deal stays open.
+        $stage = fn ($row) => $row['deal_status'] ?? $row['moderation_status'] ?? null;
+        if ($stage($before) !== 'deposit' && ($before['moderation_status'] ?? null) !== 'deposit') return false;
+        $closed = ['sold', 'rented', 'sold_by_owner'];
+        if (in_array($stage($after), $closed, true) || in_array($after['moderation_status'] ?? null, $closed, true)) return false;
+        if (($after['moderation_status'] ?? null) === 'deleted') return ($before['moderation_status'] ?? null) !== 'deleted';
+        return $stage($after) !== 'deposit' && ($before['moderation_status'] ?? null) !== 'deleted';
+    }
+
     public function record(PropertyLog $log, array $before): void
     {
         if (!Schema::hasTable('cancelled_deposits')) return;
         $changes = $log->changes;
-        $wasDeposit = ($before['deal_status'] ?? null) === 'deposit' || ($before['moderation_status'] ?? null) === 'deposit';
         $after = $before;
         foreach ($changes as $key => $change) $after[$key] = $change['new'] ?? null;
-        $closed = in_array($after['deal_status'] ?? null, ['sold', 'rented', 'sold_by_owner'], true)
-            || in_array($after['moderation_status'] ?? null, ['sold', 'rented', 'sold_by_owner'], true);
-        $leftDeposit = (isset($changes['deal_status']) && $changes['deal_status']['new'] !== 'deposit')
-            || (isset($changes['moderation_status']) && $changes['moderation_status']['new'] !== 'deposit');
-        if (!$wasDeposit || !$leftDeposit || $closed) return;
+        if (!self::isCancellation($before, $after)) return;
         $at = CarbonImmutable::parse($log->created_at);
         $received = !empty($before['deposit_received_at']) ? CarbonImmutable::parse($before['deposit_received_at']) : $at;
         $user = User::query()->find($before['deposit_user_id'] ?? null);

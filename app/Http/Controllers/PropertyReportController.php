@@ -96,6 +96,10 @@ class PropertyReportController extends Controller
         $properties = $this->reportQuery->records($request, includeIncome: true);
         $income = app(EmployeeReportIncome::class)->build($request, $properties, $this->reportQuery);
         $byEmployee = $properties->groupBy(fn ($property) => $this->reportQuery->ownerId($property));
+        $deposits = app(\App\Services\DepositMetrics::class)->records(
+            $request->input('deposit_received_at_from') ?: $request->input('from', $request->input('date_from')),
+            $request->input('deposit_received_at_to') ?: $request->input('to', $request->input('date_to')), $request,
+        )->groupBy('recipient');
         $filters['inventory_owner_ids'] = $byEmployee->keys()->merge($income->keys())->unique()->all();
         $filters['unified_employees'] = true;
         $allPeriod = empty($filters['date_from']);
@@ -148,16 +152,19 @@ class PropertyReportController extends Controller
 
         // The inventory may belong to an office account or a former group member
         // outside the KPI roster. Keep those objects visible in their own row.
-        $ownerIds = $byEmployee->keys()->merge($liveShows?->keys() ?? [])->merge($income->keys())->unique();
+        $otherOwners = $byEmployee->keys()->merge($liveShows?->keys() ?? [])->merge($income->keys())->unique();
+        $ownerIds = $otherOwners->merge($deposits->keys())->unique();
         $missingIds = $ownerIds->diff($rows->pluck('employee_id'));
         $owners = User::query()->tap(fn ($q) => \App\Support\BranchVisibility::records($q))
             ->with(['branch:id,name', 'role'])->whereIn('id', $ownerIds)->get()->keyBy('id');
         foreach ($missingIds as $id) {
             $owner = $owners->get($id);
+            // A receipt-only row has no additional activity and must not null out the existing totals.
+            $activity = $otherOwners->contains($id) ? null : 0;
             $rows->push([
                 'employee_id' => (int) $id, 'employee_name' => $owner?->name ?? 'Сотрудник не указан',
                 'branch_name' => $owner?->branch?->name, 'metrics' => [], 'kpi_percent' => null, 'status' => 'no_plan',
-                'objects' => null, 'shows' => null, 'clients' => null, 'calls' => null, 'ads' => null, 'sales' => 0,
+                'objects' => $activity, 'shows' => $activity, 'clients' => $activity, 'calls' => $activity, 'ads' => $activity, 'sales' => 0,
             ]);
         }
         // The sticky banner uses calendar-month result goals, independently of
@@ -173,8 +180,12 @@ class PropertyReportController extends Controller
         ])['rows'])->keyBy('user_id') : collect();
         $statuses = ['draft', 'pending', 'approved', 'deposit', 'sold', 'rented', 'sold_by_owner', 'denied', 'rejected', 'deleted', 'unknown'];
         $contracts = ['alternative', 'exclusive', 'none', 'unspecified'];
-        $rows = $rows->map(function (array $row) use ($byEmployee, $statuses, $contracts, $owners, $liveShows, $visibleShows, $resultRows, $kpiMonth, $income) {
+        $rows = $rows->map(function (array $row) use ($byEmployee, $deposits, $statuses, $contracts, $owners, $liveShows, $visibleShows, $resultRows, $kpiMonth, $income) {
             $items = $byEmployee->get($row['employee_id'], collect());
+            $receipts = $deposits->get($row['employee_id'], collect());
+            $row['deposit_records'] = $receipts->values();
+            $row['deposits'] = $receipts->count();
+            $row['active_deposits'] = $receipts->where('status', 'deposit')->count();
             $byStatus = array_fill_keys($statuses, 0);
             $byContract = array_fill_keys($contracts, 0);
             foreach ($items as $property) {
@@ -207,7 +218,7 @@ class PropertyReportController extends Controller
                     ? $p->sold_at : ($p->moderation_status === 'deposit' ? $p->deposit_received_at : $p->created_at)),
             ])->values();
             foreach ($row['metrics'] as $key => $metric) {
-                if (($metric['source_error'] ?? false) && $key !== 'sales') $row[$key] = null;
+                if (($metric['source_error'] ?? false) && !in_array($key, ['sales', 'deposits', 'active_deposits'], true)) $row[$key] = null;
             }
             if ($liveShows !== null) {
                 $row['shows'] = (int) $liveShows->get($row['employee_id'], 0);
@@ -239,7 +250,7 @@ class PropertyReportController extends Controller
             $totals[$key] = round($rows->sum($key), 2);
             $totals['income_missing'][$key] = $rows->sum(fn ($row) => $row['income_missing'][$key]);
         }
-        foreach (['total_properties', 'objects', 'approved', 'shows', 'clients', 'calls', 'ads', 'sales', 'rented', 'sold_by_owner'] as $key) {
+        foreach (['deposits', 'active_deposits', 'total_properties', 'objects', 'approved', 'shows', 'clients', 'calls', 'ads', 'sales', 'rented', 'sold_by_owner'] as $key) {
             $totals[$key] = $rows->contains(fn ($row) => $row[$key] === null) ? null : $rows->sum($key);
         }
         foreach (['by_status' => $statuses, 'contracts' => $contracts, 'listing_statuses' => ['pending', 'published_sale', 'published_rent', 'sold']] as $key => $categories) {
@@ -314,14 +325,9 @@ class PropertyReportController extends Controller
             $closedQ->whereIn(DB::raw($salesUserExpr), array_map('intval', $agentIds));
         }
 
-        $depositQ = Property::query()->tap(fn ($q) => \App\Support\BranchVisibility::records($q))
-            ->where('moderation_status', 'deposit')
-            ->whereBetween('deposit_received_at', [$start, $end]);
-        $depositOwner = $this->reportQuery->depositOwnerExpression();
-        $this->reportQuery->applyBranchAccessFilter($request, $depositQ, 'created_by', $depositOwner, currentEmployeeScope: true);
-        if ($request->filled('agent_id')) {
-            $depositQ->whereIn(DB::raw($depositOwner), array_map('intval', $this->toArray($request->input('agent_id'))));
-        }
+        $receipts = app(\App\Services\DepositMetrics::class)->records(
+            $start->toDateString(), $end->toDateString(), $request,
+        );
 
         $showsQ = Booking::query()->tap(fn ($q) => \App\Support\BranchVisibility::records($q))
             ->leftJoin('properties', 'properties.id', '=', 'bookings.property_id')
@@ -458,7 +464,7 @@ class PropertyReportController extends Controller
         $closedSaleTotal = $soldByOwnerTotal + $soldByAgentTotal;
         $closedTotal = $closedSaleTotal + $closedRentTotal;
 
-        $depositTotal = (clone $depositQ)->count();
+        $depositTotal = $receipts->where('status', 'deposit')->count();
         $showsTotal = (clone $showsQ)->count();
 
         return [
@@ -478,6 +484,7 @@ class PropertyReportController extends Controller
                 'sold_by_agent_total' => $soldByAgentTotal,
 
                 'deposit_total' => $depositTotal,
+                'received_deposit_total' => $receipts->count(),
                 'shows_total' => $showsTotal,
 
                 // Backward-compatible aliases
