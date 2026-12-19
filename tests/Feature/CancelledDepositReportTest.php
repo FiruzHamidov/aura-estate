@@ -109,7 +109,7 @@ class CancelledDepositReportTest extends \Tests\TestCase
     {
         (require database_path('migrations/2026_12_12_150000_create_cancelled_deposits.php'))->up();
         $recorder = app(\App\Services\CancelledDepositRecorder::class);
-        $before = ['deal_status'=>'deposit', 'moderation_status'=>'deposit', 'deposit_user_id'=>201,
+        $before = ['deal_status'=>'deposit', 'moderation_status'=>'deposit', 'deposit_user_id'=>201, 'created_by'=>202, 'agent_id'=>203,
             'deposit_amount'=>1500, 'deposit_currency'=>'USD', 'deposit_received_at'=>'2026-12-01 10:00:00'];
         $log = new \App\Models\PropertyLog;
         $log->forceFill(['id'=>100, 'property_id'=>55, 'user_id'=>101, 'created_at'=>'2026-12-12 10:00:00',
@@ -117,6 +117,12 @@ class CancelledDepositReportTest extends \Tests\TestCase
                 'status_comment'=>['old'=>null,'new'=>'Отказ покупателя']]]);
         $recorder->record($log, $before);
         $snapshot = json_decode(DB::table('cancelled_deposits')->first()->snapshot, true);
+        $this->assertSame('Сотрудник 202', $snapshot['listing_creator_name']);
+        $this->assertSame('Сотрудник 201', $snapshot['employee_name']);
+        $this->assertSame('Сотрудник 101', $snapshot['cancelled_by_name']);
+        DB::table('users')->where('id', 202)->update(['name'=>'Renamed']);
+        Sanctum::actingAs(User::findOrFail(101));
+        $this->getJson(self::REPORT)->assertOk()->assertJsonPath('data.0.listing_creator_name', 'Сотрудник 202');
         $this->assertSame(1500, $snapshot['amount']);
         $this->assertSame([121], $snapshot['rop_ids']);
         $this->assertSame('Отказ покупателя', $snapshot['reason']);
@@ -128,6 +134,20 @@ class CancelledDepositReportTest extends \Tests\TestCase
         $log->changes = ['deal_status'=>['old'=>'deposit','new'=>'sold'], 'moderation_status'=>['old'=>'deposit','new'=>'sold']];
         $recorder->record($log, $before);
         $this->assertSame(1, DB::table('cancelled_deposits')->count());
+    }
+
+    public function test_legacy_rows_use_the_creator_even_after_reassignment(): void
+    {
+        $this->seedCancellations();
+        Sanctum::actingAs(User::findOrFail(101));
+        DB::table('properties')->insert(['id'=>1, 'created_by'=>201, 'agent_id'=>203]);
+        foreach (['', '&export=1'] as $suffix) {
+            $this->getJson(self::REPORT.$suffix)->assertOk()
+                ->assertJsonPath('data.0.listing_creator_id', 201)
+                ->assertJsonPath('data.0.listing_creator_name', 'Сотрудник 201');
+        }
+        DB::table('properties')->delete();
+        $this->getJson(self::REPORT)->assertOk()->assertJsonPath('data.0.listing_creator_name', null);
     }
 
     public function test_report_counts_events_and_distinct_objects_and_separates_currencies(): void
