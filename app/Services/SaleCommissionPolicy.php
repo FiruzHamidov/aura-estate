@@ -13,6 +13,8 @@ use Illuminate\Validation\ValidationException;
 /** Split the received fee by configured weights; never invent revenue from the asking/closing price. */
 final class SaleCommissionPolicy
 {
+    private const RENTAL = ['kind' => 'rental', 'total_percent' => 100, 'company_percent' => 40, 'listing_share_percent' => 0];
+
     public const KEY = 'sale_commission_policy';
     public const DEFAULTS = ['total_percent' => 2, 'company_percent' => 1, 'listing_share_percent' => 50];
 
@@ -41,8 +43,9 @@ final class SaleCommissionPolicy
         $pool = $total === null ? null : round($total - $company, 2);
         $attribution = app(SalesAttributionService::class);
         $seller = $attribution->primarySellerId($property);
-        $owner = $attribution->listingAgentId($property);
-        $manual = $this->manualParticipants($property);
+        $rental = ($rates['kind'] ?? null) === 'rental';
+        $owner = $rental ? $seller : $attribution->listingAgentId($property);
+        $manual = $rental ? [] : $this->manualParticipants($property);
         // One employee may contribute on both sides; payroll must receive their combined amount once.
         $participants = collect($manual)->groupBy('agent_id')->map(function ($rows, $id) {
             $complete = $rows->every(fn ($row) => isset($row['commission_amount']) && $row['commission_amount'] !== '');
@@ -125,7 +128,15 @@ final class SaleCommissionPolicy
     public function prepare(Property $property): void
     {
         if (! Schema::hasColumn('properties', 'sale_commission_policy')) return;
-        if ($property->moderation_status !== 'sold') {
+        if ($property->moderation_status === 'rented') {
+            if (! $property->sale_commission_policy && ! $property->isDirty('received_commission_amount')
+                && ! $property->isDirty('moderation_status')) return;
+            if ($property->received_commission_amount === null) return;
+            $property->sale_commission_policy = json_encode(self::RENTAL, JSON_THROW_ON_ERROR);
+            $property->sale_commission_participants = null;
+        } elseif ($property->moderation_status === 'sold') {
+            if (($this->rates($property)['kind'] ?? null) === 'rental') $property->sale_commission_policy = null;
+        } else {
             if ($property->isDirty('moderation_status')) $property->sale_commission_policy = null;
             return;
         }
@@ -144,7 +155,7 @@ final class SaleCommissionPolicy
 
     public function syncParticipants(Property $property): void
     {
-        if ($property->moderation_status !== 'sold' || ! $property->sale_commission_policy
+        if (! in_array($property->moderation_status, ['sold', 'rented'], true) || ! $property->sale_commission_policy
             || ! Schema::hasTable('property_agent_sales')) return;
         $existing = $property->saleAgents()->get()->keyBy('id');
         $seller = app(SalesAttributionService::class)->primarySellerId($property);

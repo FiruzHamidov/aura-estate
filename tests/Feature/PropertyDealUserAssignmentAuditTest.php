@@ -753,6 +753,55 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
 
     }
 
+    public function test_editing_a_legacy_rental_does_not_treat_company_income_as_a_gross_fee(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        DB::table('properties')->where('id', $property->id)->update([
+            'moderation_status' => 'rented', 'deal_status' => 'rented', 'sold_at' => now(),
+            'sale_user_id' => $actor->id, 'company_commission_amount' => 400, 'company_commission_currency' => 'TJS',
+        ]);
+        $this->postJson('/api/properties/'.$property->id.'/deal', $this->salePayload([
+            'version' => 1, 'deal_status' => 'rented', 'company_commission_amount' => 400, 'company_commission_currency' => 'TJS',
+        ]))->assertOk();
+        $property->refresh();
+        $this->assertEquals(400, $property->company_commission_amount);
+        $this->assertNull($property->received_commission_amount);
+        $this->assertNull($property->sale_commission_policy);
+        $this->assertDatabaseCount('property_agent_sales', 0);
+    }
+
+    public function test_rental_commission_is_paid_to_closer_only_and_never_split_twice(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_11_05_140000_create_kpi_result_goals_and_facts.php'))->up();
+        (require database_path('migrations/2026_11_07_150000_add_kpi_amount_bases.php'))->up();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        Property::setEventDispatcher(app('events'));
+        $closer = $this->makeUser($actor->role, $actor->branch_id, 'closer');
+        $url = '/api/properties/'.$property->id.'/deal';
+        $payload = ['deal_status' => 'rented', 'version' => 1, 'actual_sale_price' => 6000,
+            'actual_sale_currency' => 'TJS', 'sale_user_id' => $closer->id,
+            'received_commission_amount' => 1000.01, 'received_commission_currency' => 'TJS'];
+        $this->postJson($url, $payload)->assertOk();
+        $facts = app(\App\Services\Kpi\ResultFactService::class);
+        $fact = $facts->currentQuery()->sole();
+        $this->assertEquals(400, $fact->company_commission_amount);
+        $this->assertEquals([['user_id' => $closer->id, 'amount' => 600.01, 'currency' => 'TJS']],
+            json_decode($fact->participant_commissions, true));
+        $this->assertDatabaseCount('property_agent_sales', 1);
+        $this->assertDatabaseHas('property_agent_sales', ['agent_id' => $closer->id, 'agent_commission_amount' => 600.01]);
+        unset($payload['received_commission_amount'], $payload['received_commission_currency']);
+        $payload['version'] = 2;
+        $this->postJson($url, $payload + ['company_commission_amount' => 400, 'company_commission_currency' => 'TJS'])->assertOk();
+        $this->assertEquals(1000.01, $property->fresh()->received_commission_amount);
+        $this->assertEquals(400, $property->fresh()->company_commission_amount);
+        $payload['version'] = 3;
+        $this->postJson($url, $payload + ['received_commission_amount' => 100, 'received_commission_currency' => 'USD', 'deal_fx_rate' => 11])->assertOk();
+        $this->assertEquals(440, $facts->currentQuery()->sole()->company_commission_amount);
+        $this->assertDatabaseHas('property_agent_sales', ['agent_id' => $closer->id, 'agent_commission_amount' => 660]);
+    }
+
     public function test_saving_rental_deal_records_kpi_fact_and_corrections_without_double_counting(): void
     {
         [$actor, $property] = $this->workflowFixture();

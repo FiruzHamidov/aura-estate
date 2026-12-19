@@ -99,7 +99,7 @@ final class ResultFactService
 
     private function financialSnapshot(object $property, ?Collection $participants = null): array
     {
-        if ($property->moderation_status === 'sold' && ($property->sale_commission_policy ?? null)) {
+        if (in_array($property->moderation_status, ['sold', 'rented'], true) && ($property->sale_commission_policy ?? null)) {
             $snapshot = app(\App\Services\SaleCommissionPolicy::class)->calculate($property);
             $snapshot['participant_commissions'] = json_encode($snapshot['participant_commissions'], JSON_THROW_ON_ERROR);
             return $snapshot;
