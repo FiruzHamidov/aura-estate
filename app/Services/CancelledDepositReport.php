@@ -47,7 +47,7 @@ final class CancelledDepositReport
             ->where('id', '<=', $targets->keys()->max())
             ->select('id', 'property_id', 'changes')->orderBy('id')->cursor();
         $buyers = [];
-        $exclude = [];
+        $depositors = [];
         foreach ($logs as $log) {
             $changes = json_decode($log->changes, true);
             $buyer = $buyers[$log->property_id] ?? [];
@@ -57,18 +57,37 @@ final class CancelledDepositReport
                     $buyers[$log->property_id][$field] = $changes[$field]['new'] ?? null;
                 }
             }
-            if ($targets->get($log->id) === $log->property_id && $this->sameBuyer($buyer, $sold[$log->property_id])) {
-                $exclude[$log->id] = true;
+            if ($targets->get($log->id) === $log->property_id) {
+                $depositors[$log->id] = $buyer;
             }
         }
 
-        return $events->reject(fn ($event) => isset($exclude[$event->property_log_id]));
+        // Include deleted cards to verify replacements without exposing client data in the report.
+        $ids = collect($depositors)->pluck('buyer_client_id')->merge($sold->pluck('buyer_client_id'))->filter()->unique();
+        $clients = DB::table('clients')->whereIn('id', $ids)
+            ->get(['id', 'full_name', 'phone', 'additional_phone', 'created_at', 'deleted_at'])->keyBy('id');
+
+        return $events->reject(fn ($event) => isset($depositors[$event->property_log_id])
+            && $this->sameBuyer($depositors[$event->property_log_id], $sold[$event->property_id], $clients));
     }
 
-    private function sameBuyer(array $depositor, object $sale): bool
+    private function sameBuyer(array $depositor, object $sale, Collection $clients): bool
     {
         if (!empty($depositor['buyer_client_id']) && $sale->buyer_client_id) {
-            return (int) $depositor['buyer_client_id'] === (int) $sale->buyer_client_id;
+            if ((int) $depositor['buyer_client_id'] === (int) $sale->buyer_client_id) {
+                return true;
+            }
+
+            $old = $clients->get($depositor['buyer_client_id']);
+            $new = $clients->get($sale->buyer_client_id);
+            if (!$old?->deleted_at || !$new?->created_at || $new->created_at < $old->deleted_at
+                || $new->deleted_at || !$old->full_name || $old->full_name !== $new->full_name) {
+                return false;
+            }
+
+            // A new card may have only an additional number. A conflicting primary number takes precedence.
+            $phone = InternationalPhone::e164($depositor['buyer_phone'] ?? null);
+            return $phone !== null && $phone === InternationalPhone::e164($sale->buyer_phone ?: $new->phone ?: $new->additional_phone);
         }
 
         $phone = InternationalPhone::e164($depositor['buyer_phone'] ?? null);

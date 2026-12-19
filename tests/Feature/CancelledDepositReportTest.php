@@ -66,6 +66,19 @@ class CancelledDepositReportTest extends \Tests\TestCase
             $t->string('title')->default('Квартира');
             $t->string('address')->default('Душанбе');
         });
+        Schema::create('property_logs', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('property_id');
+            $t->json('changes');
+        });
+        Schema::create('clients', function (Blueprint $t) {
+            $t->id();
+            $t->string('full_name');
+            $t->string('phone')->nullable();
+            $t->string('additional_phone')->nullable();
+            $t->timestamps();
+            $t->softDeletes();
+        });
         Schema::create('role_permission_audits', function (Blueprint $t) {
             $t->id();
             $t->unsignedBigInteger('role_id');
@@ -174,11 +187,6 @@ class CancelledDepositReportTest extends \Tests\TestCase
         Sanctum::actingAs(User::findOrFail(101));
         DB::table('cancelled_deposits')->where('id', 3)->update(['property_id' => 8298, 'property_log_id' => 13]);
         DB::table('properties')->insert(['id' => 8298, 'moderation_status' => 'sold', 'buyer_client_id' => 42]);
-        Schema::create('property_logs', function (Blueprint $t) {
-            $t->id();
-            $t->unsignedBigInteger('property_id');
-            $t->json('changes');
-        });
         DB::table('property_logs')->insert([
             ['id' => 11, 'property_id' => 8298, 'changes' => json_encode(['buyer_client_id' => ['old' => null, 'new' => 42]])],
             ['id' => 13, 'property_id' => 8298, 'changes' => json_encode(['deal_status' => ['old' => 'deposit', 'new' => 'available']])],
@@ -209,6 +217,35 @@ class CancelledDepositReportTest extends \Tests\TestCase
             ->assertJsonPath('data.0.id', 3)->assertJsonPath('data.1.id', 1);
 
         DB::table('properties')->where('id', 8298)->update(['moderation_status' => 'approved']);
+        $this->getJson(self::REPORT)->assertOk()->assertJsonPath('totals.cancellations', 3);
+    }
+
+    public function test_recreated_buyer_with_deposit_number_as_additional_phone(): void
+    {
+        $this->seedCancellations();
+        Sanctum::actingAs(User::findOrFail(101));
+        DB::table('properties')->insert(['id' => 1, 'deal_status' => 'sold', 'buyer_client_id' => 52]);
+        DB::table('clients')->insert(['id' => 51, 'full_name' => 'Покупатель', 'deleted_at' => '2026-12-18']);
+        DB::table('clients')->insert(['id' => 52, 'full_name' => 'Покупатель', 'created_at' => '2026-12-19',
+            'additional_phone' => '+992900123456']);
+        DB::table('property_logs')->insert(['id' => 3, 'property_id' => 1, 'changes' => json_encode([
+            'buyer_client_id' => ['old' => 51, 'new' => null],
+            'buyer_phone' => ['old' => '90 012 34 56', 'new' => null],
+        ])]);
+
+        foreach (['', '&export=1'] as $suffix) {
+            $this->getJson(self::REPORT.$suffix)->assertOk()->assertJsonPath('data.*.id', [2, 1])
+                ->assertJsonPath('totals.cancellations', 2)->assertJsonCount(2, 'data');
+        }
+        $new = DB::table('clients')->where('id', 52);
+        foreach (['additional_phone' => null, 'full_name' => 'Другой', 'phone' => '+992900123457',
+            'created_at' => '2026-12-01'] as $field => $value) {
+            $original = $new->value($field);
+            $new->update([$field => $value]);
+            $this->getJson(self::REPORT)->assertOk()->assertJsonPath('totals.cancellations', 3);
+            $new->update([$field => $original]);
+        }
+        DB::table('clients')->where('id', 51)->update(['deleted_at' => null]);
         $this->getJson(self::REPORT)->assertOk()->assertJsonPath('totals.cancellations', 3);
     }
 
