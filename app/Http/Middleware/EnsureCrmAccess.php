@@ -25,7 +25,7 @@ final class EnsureCrmAccess
             return preg_match('~^api/clients/[0-9]+$~', $request->path()) === 1
                 && ! $request->has('include');
         }
-        if ($request->isMethod('POST') && $request->is('api/clients', 'api/clients/duplicate-check', 'api/clients/attach-existing')) {
+        if ($request->isMethod('POST') && $request->is('api/clients', 'api/clients/duplicate-check', 'api/clients/attach-existing', 'api/clients/restore')) {
             return in_array($request->input('context_type'), [null, '', 'client', 'property'], true);
         }
         // Booking quick-create can retry assigning the automatic "Показ" source.

@@ -1844,6 +1844,54 @@ class ClientAccessTest extends TestCase
             ->assertJsonPath('message', 'Клиент с таким контактом уже добавлен вами.');
     }
 
+    public function test_deleted_contact_requires_confirmation_and_keeps_original_kpi_and_history(): void
+    {
+        $branch = Branch::create(['name' => 'Branch A']);
+        $group = $this->createBranchGroup($branch, 'Group A');
+        $role = Role::create(['name' => 'Agent', 'slug' => 'agent']);
+        $agent = $this->createUser($role, $branch, 'Agent A', $group);
+        $other = $this->createUser($role, $branch, 'Agent B', $group);
+        Sanctum::actingAs($agent);
+        $this->freezeTime();
+        $original = now()->subDays(35);
+        $id = $this->postJson('/api/clients', [
+            'full_name' => 'Original', 'phone' => '918555581', 'email' => 'old@example.org', 'note' => 'History',
+        ])->assertCreated()->json('id');
+        DB::table('clients')->where('id', $id)->update(['created_at' => $original, 'responsible_agent_id' => $other->id]);
+        $this->deleteJson("/api/clients/$id")->assertOk();
+        $form = ['phone' => '+992918555581', 'full_name' => 'New'];
+        $token = $this->postJson('/api/clients', $form)->assertConflict()
+            ->assertJsonPath('code', 'CLIENT_DELETED')->assertJsonPath('restore.assigned_elsewhere', true)
+            ->assertJsonPath('restore.full_name', 'Original')->json('restore.token');
+        $this->postJson('/api/clients', ['email' => 'OLD@example.org', 'full_name' => 'New'])
+            ->assertConflict()->assertJsonPath('code', 'CLIENT_DELETED');
+        $this->assertSoftDeleted('clients', ['id' => $id]);
+        Sanctum::actingAs($other);
+        $this->postJson('/api/clients/restore', compact('token'))->assertForbidden();
+        Sanctum::actingAs($agent);
+        $this->postJson('/api/clients/restore', compact('token') + $form)->assertOk()
+            ->assertJsonPath('id', $id)->assertJsonPath('full_name', 'Original');
+        $this->postJson('/api/clients/restore', compact('token'))->assertConflict();
+        $this->postJson('/api/clients', $form)->assertConflict()->assertJsonMissingPath('restore');
+        $this->assertDatabaseCount('clients', 1);
+        $this->assertDatabaseHas('clients', ['id' => $id, 'created_by' => $agent->id, 'created_at' => $original,
+            'responsible_agent_id' => $other->id, 'note' => 'History', 'deleted_at' => null]);
+        foreach (['deleted', 'restored'] as $event) {
+            $this->assertDatabaseHas('crm_audit_logs', ['auditable_id' => $id, 'event' => $event]);
+        }
+        $report = app(\App\Services\DailyReportService::class);
+        $count = new \ReflectionMethod($report, 'countNewClients');
+        $this->assertSame(1, $count->invoke($report, $agent, $original->copy()->startOfDay(), $original->copy()->endOfDay()));
+        $this->assertSame(0, $count->invoke($report, $agent, now()->startOfDay(), now()->endOfDay()));
+        $this->deleteJson("/api/clients/$id")->assertOk();
+        $this->postJson('/api/clients/restore', compact('token'))->assertConflict();
+        $token = $this->postJson('/api/clients', $form)->assertConflict()->json('restore.token');
+        $this->travel(16)->minutes();
+        $this->postJson('/api/clients/restore', compact('token'))->assertConflict();
+        $this->postJson('/api/clients/restore', ['token' => 'invalid'])->assertConflict();
+        $this->assertSoftDeleted('clients', ['id' => $id]);
+    }
+
     public function test_duplicate_policy_is_scoped_per_creator_user_and_normalized_contacts(): void
     {
         $branch = Branch::create(['name' => 'Branch A']);

@@ -699,6 +699,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::post('/crm/deals/{deal}/activities', [CrmActivityController::class, 'dealStore'])->middleware('rop.branch.scope');
         Route::get('/crm/reports/performance', [CrmReportController::class, 'performance'])->middleware('rop.branch.scope');
         Route::post('/clients/duplicate-check', [ClientController::class, 'duplicateCheck']);
+        Route::post('/clients/restore', [ClientController::class, 'restore']);
         Route::post('/clients/attach-existing', [ClientController::class, 'attachExisting']);
         Route::get('/clients/{client}/activities', [ClientController::class, 'activities']);
         Route::get('/clients/{client}/matching-properties', [ClientController::class, 'matchingProperties']);
