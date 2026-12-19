@@ -63,8 +63,24 @@ final class CancelledDepositReport
             }
         }
         $page = $filters['page'] ?? 1;
+        $perPage = (int) ($filters['per_page'] ?? 50);
+        $rows = (!empty($filters['export']) ? $facts : $facts->forPage($page, $perPage))->values();
+        // Older events predate the creator snapshot. Never substitute the current assignee.
+        $missing = $rows->filter(fn ($row) => empty($row['listing_creator_id']))->pluck('property_id')->unique();
+        if ($missing->isNotEmpty()) {
+            $creators = DB::table('properties as p')->join('users as u', 'u.id', '=', 'p.created_by')
+                ->whereIn('p.id', $missing)->get(['p.id', 'u.id as creator_id', 'u.name'])->keyBy('id');
+            $rows = $rows->map(function ($row) use ($creators) {
+                if (empty($row['listing_creator_id'])) {
+                    $creator = $creators->get($row['property_id']);
+                    $row['listing_creator_id'] = $creator?->creator_id;
+                    $row['listing_creator_name'] = $creator?->name;
+                }
+                return $row;
+            });
+        }
         return ['totals' => $summary($facts), 'by_rop' => array_values(array_map(fn ($r) => ['id' => $r['id'], 'name' => $r['name']] + $summary($r['items']), $byRop)),
-            'data' => (!empty($filters['export']) ? $facts : $facts->forPage($page, 50))->values(), 'page' => $page, 'per_page' => 50,
+            'data' => $rows, 'page' => $page, 'per_page' => $perPage,
             'options' => $options, 'filters' => $filters, 'timezone' => 'Asia/Dushanbe'];
     }
 }
