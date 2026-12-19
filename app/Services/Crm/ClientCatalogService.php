@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\DB;
 
 final class ClientCatalogService
 {
+    public const PROTECTION_DAYS = 10;
+
     public function lists(User $user): array
     {
         abort_unless($user->status === User::STATUS_ACTIVE && $user->hasPermission('clients.catalog.view'), 403);
@@ -75,7 +77,20 @@ final class ClientCatalogService
     /** Shared by listing, counts, writes and explicit redistribution. */
     public function eligible(array $lists): Builder
     {
-        return Client::query()->whereNotExists(fn ($owners) => $owners->selectRaw('1')->from('properties')
+        // Clients and audit events use app time. Booking times are stored in UTC.
+        // Keep this gate shared by lists, counts, claims, writes and rebalancing.
+        $cutoff = now()->subDays(self::PROTECTION_DAYS);
+        $bookingCutoff = $cutoff->copy()->utc();
+        return Client::query()
+            ->where('clients.created_at', '<=', $cutoff)
+            ->whereNotExists(fn ($events) => $events->selectRaw('1')->from('crm_audit_logs')
+                ->whereColumn('auditable_id', 'clients.id')
+                ->where('auditable_type', (new Client)->getMorphClass())
+                ->where('event', 'restored')->where('created_at', '>', $cutoff))
+            ->whereDoesntHave('bookings', fn (Builder $shows) => $shows
+                ->whereIn('status', ['pending', 'confirmed', 'completed'])
+                ->whereRaw('COALESCE(end_time, start_time, created_at) > ?', [$bookingCutoff]))
+            ->whereNotExists(fn ($owners) => $owners->selectRaw('1')->from('properties')
             ->whereColumn('properties.owner_client_id', 'clients.id'))->whereNotIn('id', DB::table('client_catalog_claims')->select('client_id'))->where('status', 'active')
             ->where(function (Builder $clients) use ($lists) {
                 $budgetLists = array_values(array_diff($lists, ['unattended']));
