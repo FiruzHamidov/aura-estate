@@ -27,9 +27,14 @@ final class AgentDashboard
         for ($day = $start; $day->lessThanOrEqualTo($lastDay); $day = $day->addDay()) {
             $days[] = $day->format('Y-m-d');
         }
+        $dealMethod = match ($kind) {
+            'sale' => 'Продажи по дате закрытия. В личном отчёте продажа засчитывается закрывшему её агенту.',
+            'rental' => 'Сданные объекты по дате закрытия аренды. Каждый объект учитывается один раз.',
+            default => 'Продажи и аренда по дате закрытия. Каждый объект учитывается один раз.',
+        };
         $definitions = [
             'revenue' => ['label' => 'Комиссии участников', 'unit' => 'TJS', 'method' => 'Комиссии агентов из списка участников в модерации проданных и сданных объявлений. Все комиссии участников указаны в сомони и суммируются без пересчёта по курсу. Период определяется датой закрытия. Незаполненные комиссии не учитываются; итог помечается как неполный.'],
-            'deals' => ['label' => $kind === 'rental' ? 'Арендные сделки' : ($kind === 'sale' ? 'Продажи' : 'Закрытые сделки'), 'unit' => 'count', 'method' => 'Проданные и сданные объявления по дате закрытия. Продажа учитывается только у закрывшего её продавца, независимо от получателей комиссии.'],
+            'deals' => ['label' => $kind === 'rental' ? 'Арендные сделки' : ($kind === 'sale' ? 'Продажи' : 'Закрытые сделки'), 'unit' => 'count', 'method' => $dealMethod],
             'deposits' => ['label' => 'Объекты с задатком', 'unit' => 'count', 'method' => 'Объекты с датой получения задатка в периоде, где сотрудник указан получателем; исключены отменённые стадии. Один объект учитывается один раз.'],
             'shows' => ['label' => 'Проведённые показы', 'unit' => 'count', 'method' => 'Показы со статусом «Проведён», по дате начала; участие агентом или соагентом не дублирует один показ.'],
             'objects' => ['label' => 'Новые объекты', 'unit' => 'count', 'method' => 'Созданные за период неудалённые объекты, закреплённые за агентом. Это события создания, а не остаток объектов в продаже.'],
@@ -37,7 +42,7 @@ final class AgentDashboard
         ];
         if ($companyIncome) {
             $definitions['revenue']['label'] = 'Доход компании';
-            $definitions['revenue']['method'] = 'Доход компании по закрытым сделкам, один раз на объект. Выплаты участникам не входят. Архив публикации не отменяет продажу. Незаполненный доход компании отмечается отдельно.';
+            $definitions['revenue']['method'] = 'Учитывается доля компании по дате закрытия сделки без выплат агентам. Для новых аренд это 40% полученной комиссии.';
         }
         $metrics = [];
         foreach ($definitions as $key => $definition) {
@@ -49,6 +54,7 @@ final class AgentDashboard
                 $metrics[$metric]['value'] += $value;
             }
         };
+        $undated = ['sale' => 0, 'rental' => 0];
         $details = ['revenue' => [], 'deals' => []];
         foreach ($this->listings->forMonth($month) as $closing) {
             if ($kind !== 'all' && $closing['kind'] !== $kind) {
@@ -60,7 +66,8 @@ final class AgentDashboard
                 continue;
             }
             if (! $closing['closed_at']) {
-                $metrics['revenue']['status'] = $metrics['deals']['status'] = 'partial';
+                // An undated closing cannot be attributed to any specific month.
+                $undated[$closing['kind']]++;
 
                 continue;
             }
@@ -174,7 +181,7 @@ final class AgentDashboard
             $metric['series'] = array_map(fn ($date, $value) => ['date' => $date, 'value' => $metric['status'] === 'unavailable' ? null : $value], array_keys($metric['series']), $metric['series']);
         }
 
-        return ['month' => $month, 'kind' => $kind, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
+        return ['month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
             'scope' => $overview ? 'all' : 'own', 'scope_label' => $overview ? 'Вся компания' : 'Ваши результаты', 'data_source' => 'listing_participants', 'agent_id' => $actor->id, 'metrics' => array_values($metrics), 'goals' => $goals, 'can_view_rating' => $actor->hasPermission('agent_rating.view')];
     }
 }
