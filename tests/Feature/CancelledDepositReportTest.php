@@ -60,6 +60,9 @@ class CancelledDepositReportTest extends \Tests\TestCase
             $t->unsignedBigInteger('agent_id')->nullable();
             $t->unsignedBigInteger('created_by')->nullable();
             $t->string('moderation_status')->nullable();
+            $t->string('deal_status')->nullable();
+            $t->unsignedBigInteger('buyer_client_id')->nullable();
+            $t->string('buyer_phone')->nullable();
             $t->string('title')->default('Квартира');
             $t->string('address')->default('Душанбе');
         });
@@ -163,6 +166,50 @@ class CancelledDepositReportTest extends \Tests\TestCase
         DB::table('properties')->delete();
         $this->getJson(self::REPORT.'&rop_id=121')->assertOk()->assertJsonPath('totals.cancellations', 2);
         $this->getJson(self::REPORT.'&page=2')->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('totals.cancellations', 3);
+    }
+
+    public function test_sale_to_depositor_excludes_cancellation_from_report_and_export_until_reopened(): void
+    {
+        $this->seedCancellations();
+        Sanctum::actingAs(User::findOrFail(101));
+        DB::table('cancelled_deposits')->where('id', 3)->update(['property_id' => 8298, 'property_log_id' => 13]);
+        DB::table('properties')->insert(['id' => 8298, 'moderation_status' => 'sold', 'buyer_client_id' => 42]);
+        Schema::create('property_logs', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('property_id');
+            $t->json('changes');
+        });
+        DB::table('property_logs')->insert([
+            ['id' => 11, 'property_id' => 8298, 'changes' => json_encode(['buyer_client_id' => ['old' => null, 'new' => 42]])],
+            ['id' => 13, 'property_id' => 8298, 'changes' => json_encode(['deal_status' => ['old' => 'deposit', 'new' => 'available']])],
+        ]);
+
+        foreach (['', '&export=1'] as $suffix) {
+            $this->getJson(self::REPORT.$suffix)->assertOk()->assertJsonCount(2, 'data')
+                ->assertJsonMissing(['property_id' => 8298])
+                ->assertJsonPath('totals.cancellations', 2)->assertJsonPath('totals.objects', 1)
+                ->assertJsonPath('totals.amounts.TJS', 1000)->assertJsonCount(1, 'by_rop')
+                ->assertJsonCount(1, 'options.branches');
+        }
+
+        // Two earlier cancellations on the same listing, one with a different client and one without evidence.
+        DB::table('cancelled_deposits')->whereIn('id', [1, 2])->update(['property_id' => 8298]);
+        DB::table('property_logs')->insert([
+            'id' => 2, 'property_id' => 8298, 'changes' => json_encode([
+                'buyer_client_id' => ['old' => 41, 'new' => null],
+                'buyer_phone' => ['old' => '900123456', 'new' => null],
+            ]),
+        ]);
+        DB::table('properties')->where('id', 8298)->update(['buyer_phone' => '+992 90 012 34 56']);
+        $this->getJson(self::REPORT)->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.id', 2)->assertJsonPath('data.1.id', 1);
+
+        DB::table('properties')->where('id', 8298)->update(['buyer_client_id' => null]);
+        $this->getJson(self::REPORT)->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.id', 3)->assertJsonPath('data.1.id', 1);
+
+        DB::table('properties')->where('id', 8298)->update(['moderation_status' => 'approved']);
+        $this->getJson(self::REPORT)->assertOk()->assertJsonPath('totals.cancellations', 3);
     }
 
     public function test_export_includes_all_pages_and_cancellation_dates_use_dushanbe_boundaries(): void

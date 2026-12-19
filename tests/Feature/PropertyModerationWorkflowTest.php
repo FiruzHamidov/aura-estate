@@ -1096,6 +1096,28 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertSame('published', $restored->publication_status);
     }
 
+    public function test_agent_can_return_to_draft_but_cannot_delete_own_listing(): void
+    {
+        [$agent, $rop] = $this->users();
+        $property = $this->publishedProperty($agent);
+        $access = app(PropertyModerationAccess::class);
+        $this->assertFalse($access->capabilities($agent, $property)['can_archive_listing']);
+        $this->actingAs($agent);
+        $url = "/api/properties/{$property->id}";
+        $version = (int) $property->moderation_version;
+        foreach (['moderation/withdraw-listing', 'withdraw'] as $i => $path) {
+            $this->postJson("$url/$path", ['target' => 'archived', 'version' => $version],
+                ['Idempotency-Key' => "agent-archive-denied-$i"])->assertForbidden();
+        }
+        $this->deleteJson($url)->assertForbidden();
+        $this->assertSame('published', $property->fresh()->publication_status);
+        $draft = $this->moderation()->withdrawListing($property, $agent, 'draft', $version);
+        $this->assertSame('draft', $draft->moderation_status);
+        $this->assertTrue($access->capabilities($rop, $draft)['can_archive_listing']);
+        $archived = $this->moderation()->withdrawListing($draft, $rop, 'archived');
+        $this->assertSame('deleted', $archived->moderation_status);
+    }
+
     public function test_editor_can_open_moderation_controls_without_self_approval(): void
     {
         [$agent] = $this->users();

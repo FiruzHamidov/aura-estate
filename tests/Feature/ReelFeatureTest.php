@@ -685,6 +685,11 @@ class ReelFeatureTest extends TestCase
 
         Sanctum::actingAs($agent);
 
+        $this->deleteJson('/api/properties/'.$property->id)->assertForbidden();
+        $this->assertSame(Reel::STATUS_PUBLISHED, $reel->fresh()->status);
+        $this->assertNotNull($reel->fresh()->published_at);
+
+        Sanctum::actingAs($this->createUser('admin', '930100006'));
         $this->deleteJson('/api/properties/'.$property->id)->assertOk();
 
         $this->assertDatabaseHas('reels', [

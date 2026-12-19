@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Models\User;
+use App\Support\InternationalPhone;
 use App\Support\RopGroupAccess;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -29,12 +31,57 @@ final class CancelledDepositReport
         return $query;
     }
 
+    private function excludeSalesToDepositors(Collection $events): Collection
+    {
+        $sold = DB::table('properties')
+            ->whereIn('id', $events->pluck('property_id')->unique())
+            ->where(fn ($q) => $q->where('deal_status', 'sold')->orWhere('moderation_status', 'sold'))
+            ->get(['id', 'buyer_client_id', 'buyer_phone'])->keyBy('id');
+        if ($sold->isEmpty()) {
+            return $events;
+        }
+
+        // Cancellation snapshots omit the buyer. Replay only audited buyer fields up to each cancellation.
+        $targets = $events->pluck('property_id', 'property_log_id');
+        $logs = DB::table('property_logs')->whereIn('property_id', $sold->keys())
+            ->where('id', '<=', $targets->keys()->max())
+            ->select('id', 'property_id', 'changes')->orderBy('id')->cursor();
+        $buyers = [];
+        $exclude = [];
+        foreach ($logs as $log) {
+            $changes = json_decode($log->changes, true);
+            $buyer = $buyers[$log->property_id] ?? [];
+            foreach (['buyer_client_id', 'buyer_phone'] as $field) {
+                if (isset($changes[$field])) {
+                    $buyer[$field] = $changes[$field]['old'] ?? null;
+                    $buyers[$log->property_id][$field] = $changes[$field]['new'] ?? null;
+                }
+            }
+            if ($targets->get($log->id) === $log->property_id && $this->sameBuyer($buyer, $sold[$log->property_id])) {
+                $exclude[$log->id] = true;
+            }
+        }
+
+        return $events->reject(fn ($event) => isset($exclude[$event->property_log_id]));
+    }
+
+    private function sameBuyer(array $depositor, object $sale): bool
+    {
+        if (!empty($depositor['buyer_client_id']) && $sale->buyer_client_id) {
+            return (int) $depositor['buyer_client_id'] === (int) $sale->buyer_client_id;
+        }
+
+        $phone = InternationalPhone::e164($depositor['buyer_phone'] ?? null);
+        return $phone !== null && $phone === InternationalPhone::e164($sale->buyer_phone);
+    }
+
     public function build(User $actor, array $filters): array
     {
         $query = $this->accessibleQuery($actor);
         $from = Carbon::parse($filters['date_from'], 'Asia/Dushanbe')->startOfDay()->setTimezone(config('app.timezone'));
         $to = Carbon::parse($filters['date_to'], 'Asia/Dushanbe')->endOfDay()->setTimezone(config('app.timezone'));
-        $facts = $query->whereBetween('cancelled_at', [$from, $to])->orderByDesc('cancelled_at')->orderByDesc('id')->get()
+        $events = $query->whereBetween('cancelled_at', [$from, $to])->orderByDesc('cancelled_at')->orderByDesc('id')->get();
+        $facts = $this->excludeSalesToDepositors($events)
             ->map(function ($row) {
                 $snapshot = json_decode($row->snapshot, true);
                 return array_merge($snapshot, ['id' => $row->id, 'property_id' => $row->property_id,

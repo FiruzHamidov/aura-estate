@@ -2740,6 +2740,11 @@ class PropertyController extends Controller
             $validated = $this->syncPropertyClientSnapshots($validated);
             $this->moderation->assertMutationVersion($request, $property);
             abort_unless($this->moderationAccess->canEdit($user, $property), 403);
+            if (isset($validated['offer_type']) && $validated['offer_type'] !== $property->offer_type && $property->hasClosedDealState()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'offer_type' => 'Чтобы изменить тип сделки, сначала верните объявление в работу.',
+                ]);
+            }
             $property->fill($validated);
             $listingContentChanged = $property->isDirty(Property::LISTING_CONTENT_FIELDS);
             $relationsChanged = false;
@@ -3097,6 +3102,7 @@ class PropertyController extends Controller
         if (Schema::hasColumn('properties', 'publication_status')) {
             $this->moderation->withdrawListing($property, $actor, PropertyModerationService::PUBLICATION_ARCHIVED);
         } else {
+            abort_unless($this->moderationAccess->canArchiveListing($actor, $property), 403, 'Удаление объявления запрещено');
             $property->update(['moderation_status' => 'deleted']);
         }
 
@@ -3603,6 +3609,18 @@ class PropertyController extends Controller
             abort_if($request->deal_status === 'available' && $locked->needsReopening(), 409,
                 'Для закрытого объявления используйте «Вернуть в работу»: требуется РОП+ и причина возврата.');
             $this->ensureDealAssignmentUsersInScope($user, $request->validated(), $locked);
+            $requiredOffer = match ($request->deal_status) {
+                'sold', 'sold_by_owner' => 'sale',
+                'rented' => 'rent',
+                default => null,
+            };
+            if ($requiredOffer !== null && $locked->offer_type !== $requiredOffer) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'deal_status' => $requiredOffer === 'sale'
+                        ? 'Статус продажи доступен только для объявлений о продаже.'
+                        : 'Статус «Арендовано» доступен только для объявлений об аренде.',
+                ]);
+            }
             $isDepositStatus = $request->deal_status === 'deposit';
             $isSaleStatus = in_array($request->deal_status, ['sold', 'sold_by_owner', 'rented'], true);
             $wasSale = $locked->sold_at !== null || in_array($locked->deal_status, ['sold', 'sold_by_owner', 'rented'], true)

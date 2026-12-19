@@ -64,6 +64,11 @@ final class PropertyModerationAccess
         return false;
     }
 
+    public function canArchiveListing(User $user, Property $property): bool
+    {
+        return ! $user->hasRole('agent') && $this->canEdit($user, $property);
+    }
+
     public function canViewHistory(User $user, Property $property): bool
     {
         if ($user->usesAssignedGroupScope() && ! app(RopGroupAccess::class)->allows($user, $property)) return false;
@@ -237,6 +242,7 @@ final class PropertyModerationAccess
                 'can_manage_promotion_directly' => false,
                 'can_withdraw_changes' => false,
                 'can_withdraw_listing' => false,
+                'can_archive_listing' => false,
                 'submit_requires_review' => false,
             ];
         }
@@ -301,6 +307,7 @@ final class PropertyModerationAccess
             'can_manage_promotion_directly' => $this->canManagePromotion($user, $property) && $this->canRequestPromotion($user, $property) && $isPublished,
             'can_withdraw_changes' => $canEdit && ! $requiresReturn,
             'can_withdraw_listing' => $canEdit,
+            'can_archive_listing' => $this->canArchiveListing($user, $property),
             'submit_requires_review' => $canEdit && (array) $property->approved_content_snapshot !== [],
         ];
     }
