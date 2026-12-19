@@ -121,6 +121,11 @@ class ClientDeduplicator
         return !empty($data['phone_normalized']) || !empty($data['email']);
     }
 
+    public function deletedMatches(array $data, User $actor)
+    {
+        return $this->matchesQuery($data, (int) $actor->id)->onlyTrashed()->limit(2)->get();
+    }
+
     private function matchesQuery(array $data, int $creatorUserId, ?int $excludeClientId = null): Builder
     {
         if (!$this->hasIdentifiers($data)) {

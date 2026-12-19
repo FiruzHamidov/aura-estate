@@ -513,7 +513,6 @@ class ClientController extends Controller
                 'phone',
                 'additional_phone',
                 'email',
-                'email_normalized',
                 'note',
                 'branch_id',
                 'branch_group_id',
@@ -578,6 +577,14 @@ class ClientController extends Controller
                 return $this->duplicateConflictResponse($duplicateSummary);
             }
 
+            $deleted = $this->deduplicator->deletedMatches($data, $authUser);
+            if ($deleted->count() > 1) {
+                return response()->json(['message' => 'Телефон и почта относятся к разным удалённым клиентам. Проверьте контакты.'], 409);
+            }
+            if ($deleted->isNotEmpty()) {
+                return $this->restoreOffer($authUser, $deleted->first());
+            }
+
             try {
                 $client = Client::create($data);
             } catch (QueryException $exception) {
@@ -591,6 +598,80 @@ class ClientController extends Controller
 
             return response()->json($client->load($this->showRelations()), 201);
         });
+    }
+
+    private function restoreVersion(Client $client): array
+    {
+        // A second delete can have the same timestamp as the first one.
+        $deletion = \App\Models\CrmAuditLog::query()
+            ->where('auditable_type', $client->getMorphClass())
+            ->where('auditable_id', $client->id)->where('event', 'deleted')->max('id');
+
+        return [
+            'id' => $client->id,
+            'creator' => $client->created_by,
+            'responsible' => $client->responsible_agent_id,
+            'group' => $client->branch_group_id,
+            'revision' => hash('sha256', json_encode([$client->getRawOriginal(), $deletion], JSON_THROW_ON_ERROR)),
+        ];
+    }
+
+    private function restoreOffer(User $actor, Client $client)
+    {
+        if (! $actor->hasPermission('clients.update')
+            || ! $this->clientAccess->visibleQuery($actor)->onlyTrashed()->whereKey($client->id)->exists()) {
+            return response()->json(['message' => 'Контакт уже использован. Для восстановления обратитесь к администратору.'], 409);
+        }
+        $this->clientAccess->ensureCanCreateClientByContactKind($actor, (string) $client->contact_kind);
+        $token = \Illuminate\Support\Facades\Crypt::encryptString(json_encode([
+            'client_restore' => $this->restoreVersion($client),
+            'expires' => now()->addMinutes(15)->timestamp,
+        ], JSON_THROW_ON_ERROR));
+
+        return response()->json([
+            'code' => 'CLIENT_DELETED',
+            'message' => 'Клиент с таким контактом был удалён. Можно восстановить его карточку.',
+            'restore' => [
+                'token' => $token,
+                'full_name' => $client->full_name,
+                'assigned_elsewhere' => $client->responsible_agent_id && (int) $client->responsible_agent_id !== (int) $actor->id,
+            ],
+        ], 409);
+    }
+
+    public function restore(Request $request)
+    {
+        $request->validate(['token' => 'required|string|max:4096']);
+        $stale = 'Карточка изменилась или срок подтверждения истёк. Повторите поиск клиента.';
+        try {
+            $payload = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($request->input('token')), true);
+        } catch (\Illuminate\Contracts\Encryption\DecryptException) {
+            abort(409, $stale);
+        }
+        $version = $payload['client_restore'] ?? null;
+        abort_unless($version && ($payload['expires'] ?? 0) > now()->timestamp, 409, $stale);
+        abort_unless((int) $version['creator'] === (int) $this->authUser()->id, 403);
+
+        return DB::transaction(function () use ($version, $stale) {
+            [$actor] = app(\App\Services\GroupAccess\GroupRecordWriteLock::class)->acquire(
+                $this->authUser(), null, $version['responsible'], $version['group']
+            );
+            $this->clientAccess->ensureCanMutateClients($actor, 'clients.create');
+            $this->clientAccess->ensureCanMutateClients($actor, 'clients.update');
+            $client = Client::onlyTrashed()->where('created_by', $actor->id)->lockForUpdate()->find($version['id']);
+            abort_unless($client && $this->restoreVersion($client) === $version, 409, $stale);
+            $this->clientAccess->ensureCanCreateClientByContactKind($actor, (string) $client->contact_kind);
+            abort_unless($this->clientAccess->visibleQuery($actor)->onlyTrashed()->whereKey($client->id)->exists(), 403);
+
+            // Restore only the locked row. Never apply the create form or fire client-created events.
+            $deletedAt = $client->getRawOriginal('deleted_at');
+            abort_unless(Client::onlyTrashed()->whereKey($client->id)->restore() === 1, 409, $stale);
+            $client = Client::findOrFail($client->id);
+            $this->clientAccess->ensureVisible($actor, $client, 'clients.update');
+            $this->auditLogger->log($client, $actor, 'restored', ['deleted_at' => $deletedAt], ['deleted_at' => null], 'Клиент восстановлен');
+
+            return response()->json($client->load($this->showRelations()));
+        }, 3);
     }
 
     public function show(Request $request, Client $client)
