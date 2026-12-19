@@ -16,8 +16,12 @@ final class AgentDashboard
     public function get(User $actor, string $month, string $kind): array
     {
         abort_unless($actor->hasPermission('kpi.reports.view'), 403);
-        $overview = $actor->hasPermission('agent_rating.scope.all') && ! $actor->usesAssignedGroupScope();
-        $companyIncome = $overview && in_array($actor->role?->slug, ['admin', 'superadmin'], true);
+        $accountingOverview = $actor->hasRole('accountant')
+            && $actor->hasPermission('property_reports.scope.all')
+            && $actor->hasPermission('properties.reports.economics');
+        $overview = ! $actor->usesAssignedGroupScope()
+            && ($accountingOverview || $actor->hasPermission('agent_rating.scope.all'));
+        $companyIncome = $overview && ($accountingOverview || in_array($actor->role?->slug, ['admin', 'superadmin'], true));
         $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
         $next = $start->addMonth();
         $now = CarbonImmutable::now('Asia/Dushanbe');

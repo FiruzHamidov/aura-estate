@@ -535,6 +535,34 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         self::assertSame(5000, collect($personal->json('metrics'))->firstWhere('key', 'revenue')['value']);
     }
 
+    public function test_accounting_dashboard_matches_admin_without_rating_or_admin_access(): void
+    {
+        DB::table('branches')->insert(['id' => 2, 'name' => 'Бухгалтерия']);
+        $accountant = $this->user('accountant', 2);
+        $accountant->forceFill(['branch_id' => 2, 'branch_group_id' => null])->saveQuietly();
+        $grants = ['kpi.reports.view', 'kpi.reports.scope.own', 'property_reports.scope.all', 'properties.reports.economics'];
+        $accountant->role->forceFill(['permissions' => $grants])->save();
+        $sale = $this->property(['company_commission_amount' => 18480, 'company_commission_currency' => 'TJS']);
+        $this->participant($sale, $this->agent, '100');
+        $url = '/api/agent-dashboard?month=2026-11';
+        $admin = $this->getJson($url)->assertOk()->json('metrics');
+
+        Sanctum::actingAs($accountant);
+        $response = $this->getJson($url)->assertOk()->assertJsonPath('scope', 'all')
+            ->assertJsonPath('can_view_rating', false)->assertJsonCount(0, 'goals');
+        self::assertSame($admin, $response->json('metrics'));
+        self::assertSame(1848000, collect($admin)->firstWhere('key', 'revenue')['value']);
+        $this->getJson('/api/agent-ratings?month=2026-11')->assertForbidden();
+        $this->getJson('/api/rbac/roles/'.$accountant->role_id.'/history')->assertForbidden();
+
+        foreach (['property_reports.scope.all', 'properties.reports.economics'] as $permission) {
+            $accountant->role->forceFill(['permissions' => array_values(array_diff($grants, [$permission]))])->save();
+            $this->getJson($url)->assertOk()->assertJsonPath('scope', 'own');
+        }
+        $accountant->role->forceFill(['permissions' => [...$grants, 'data.scope.assigned_groups']])->save();
+        $this->getJson($url)->assertOk()->assertJsonPath('scope', 'own');
+    }
+
     public function test_dashboard_details_reconcile_totals_and_do_not_expose_other_agents_income(): void
     {
         $helper = $this->user('agent', 2);
