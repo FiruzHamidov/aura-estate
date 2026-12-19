@@ -753,9 +753,32 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
 
     }
 
+    public function test_closed_property_cannot_switch_offer_type(): void
+    {
+        [, $property] = $this->workflowFixture();
+        $property->forceFill(['deal_status' => 'sold', 'moderation_status' => 'sold', 'sold_at' => now()])->saveQuietly();
+        $this->putJson('/api/properties/'.$property->id, ['version' => 1, 'offer_type' => 'rent'])
+            ->assertUnprocessable()->assertJsonValidationErrors('offer_type', 'details.errors');
+        $this->assertSame('sale', $property->fresh()->offer_type);
+    }
+
+    public function test_deal_must_match_the_stored_offer_type(): void
+    {
+        [, $property] = $this->workflowFixture();
+        foreach (['rented' => 'sale', 'sold' => 'rent', 'sold_by_owner' => 'rent'] as $status => $offer) {
+            $property->forceFill(['offer_type' => $offer])->saveQuietly();
+            $this->postJson('/api/properties/'.$property->id.'/deal', $this->salePayload([
+                'version' => 1, 'deal_status' => $status,
+            ]))->assertUnprocessable()->assertJsonValidationErrors('deal_status', 'details.errors');
+            $this->assertEquals(1, $property->fresh()->moderation_version);
+            $this->assertNull($property->fresh()->sold_at);
+        }
+    }
+
     public function test_editing_a_legacy_rental_does_not_treat_company_income_as_a_gross_fee(): void
     {
         [$actor, $property] = $this->workflowFixture();
+        $property->forceFill(['offer_type' => 'rent'])->saveQuietly();
         (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
         DB::table('properties')->where('id', $property->id)->update([
             'moderation_status' => 'rented', 'deal_status' => 'rented', 'sold_at' => now(),
@@ -774,6 +797,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
     public function test_rental_manual_split_is_validated_and_preserved(): void
     {
         [$actor, $property] = $this->workflowFixture();
+        $property->forceFill(['offer_type' => 'rent'])->saveQuietly();
         (require database_path('migrations/2026_11_05_140000_create_kpi_result_goals_and_facts.php'))->up();
         (require database_path('migrations/2026_11_07_150000_add_kpi_amount_bases.php'))->up();
         (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
@@ -812,6 +836,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
     public function test_rental_commission_is_paid_to_closer_only_and_never_split_twice(): void
     {
         [$actor, $property] = $this->workflowFixture();
+        $property->forceFill(['offer_type' => 'rent'])->saveQuietly();
         (require database_path('migrations/2026_11_05_140000_create_kpi_result_goals_and_facts.php'))->up();
         (require database_path('migrations/2026_11_07_150000_add_kpi_amount_bases.php'))->up();
         (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
@@ -843,6 +868,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
     public function test_saving_rental_deal_records_kpi_fact_and_corrections_without_double_counting(): void
     {
         [$actor, $property] = $this->workflowFixture();
+        $property->forceFill(['offer_type' => 'rent'])->saveQuietly();
         (require database_path('migrations/2026_11_05_140000_create_kpi_result_goals_and_facts.php'))->up();
         (require database_path('migrations/2026_11_07_150000_add_kpi_amount_bases.php'))->up();
         Property::setEventDispatcher(app('events'));
@@ -1012,7 +1038,8 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         [$actor, $property] = $this->workflowFixture();
         $seller = $this->makeUser($actor->role, $actor->branch_id, 'original-seller');
         foreach (['sold', 'rented', 'sold_by_owner'] as $status) {
-            $property->refresh()->forceFill(['sold_at' => null, 'sale_user_id' => null, 'deal_status' => 'available',
+            $property->refresh()->forceFill(['offer_type' => $status === 'rented' ? 'rent' : 'sale',
+                'sold_at' => null, 'sale_user_id' => null, 'deal_status' => 'available',
                 'moderation_status' => 'approved', 'publication_status' => 'published', 'moderation_version' => 1])->saveQuietly();
             $this->travelTo(\Illuminate\Support\Carbon::parse('2026-09-18 12:00:00'));
             Sanctum::actingAs($seller);
