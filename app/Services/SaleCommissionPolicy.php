@@ -45,7 +45,7 @@ final class SaleCommissionPolicy
         $seller = $attribution->primarySellerId($property);
         $rental = ($rates['kind'] ?? null) === 'rental';
         $owner = $rental ? $seller : $attribution->listingAgentId($property);
-        $manual = $rental ? [] : $this->manualParticipants($property);
+        $manual = $this->manualParticipants($property);
         // One employee may contribute on both sides; payroll must receive their combined amount once.
         $participants = collect($manual)->groupBy('agent_id')->map(function ($rows, $id) {
             $complete = $rows->every(fn ($row) => isset($row['commission_amount']) && $row['commission_amount'] !== '');
@@ -76,12 +76,12 @@ final class SaleCommissionPolicy
         $raw = $property->sale_commission_participants;
         $rows = is_array($raw) ? $raw : (json_decode($raw ?? 'null', true) ?? []);
         if ($required && $rows === []) {
-            throw ValidationException::withMessages(['agents' => 'Укажите участников продажи и распределите агентскую часть комиссии.']);
+            throw ValidationException::withMessages(['agents' => 'Укажите участников сделки и распределите агентскую часть комиссии.']);
         }
         $manual = $required ? $rows : $this->manualParticipants($property);
         if ($manual === []) return;
         if ($required && ! in_array(app(SalesAttributionService::class)->primarySellerId($property), array_map(fn ($row) => (int) ($row['agent_id'] ?? 0), $manual), true)) {
-            throw ValidationException::withMessages(['agents' => 'Добавьте продавца сделки в распределение комиссии.']);
+            throw ValidationException::withMessages(['agents' => 'Добавьте сотрудника, закрывшего сделку, в распределение комиссии.']);
         }
         $financials = $this->calculate($property);
         $gross = ResultAmount::convert($property->received_commission_amount, $property->received_commission_currency, 'TJS', $property->deal_fx_rate);
@@ -133,7 +133,6 @@ final class SaleCommissionPolicy
                 && ! $property->isDirty('moderation_status')) return;
             if ($property->received_commission_amount === null) return;
             $property->sale_commission_policy = json_encode(self::RENTAL, JSON_THROW_ON_ERROR);
-            $property->sale_commission_participants = null;
         } elseif ($property->moderation_status === 'sold') {
             if (($this->rates($property)['kind'] ?? null) === 'rental') $property->sale_commission_policy = null;
         } else {

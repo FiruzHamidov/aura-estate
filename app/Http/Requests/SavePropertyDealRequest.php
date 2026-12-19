@@ -85,9 +85,9 @@ class SavePropertyDealRequest extends FormRequest
              * 👥 АГЕНТЫ
              * =========================
              */
-            'agents' => 'nullable|array',
+            'agents' => $this->input('deal_status') === 'rented' ? 'sometimes|required|array|min:1' : 'nullable|array',
             'agents.*.agent_id' => 'required|integer|exists:users,id',
-            'agents.*.team' => 'nullable|in:sale,listing',
+            'agents.*.team' => $this->input('deal_status') === 'rented' ? 'prohibited' : 'nullable|in:sale,listing',
             'agents.*.role' => 'required|in:main,assistant,partner',
             'agents.*.commission_amount' => 'nullable|numeric|min:0|max:999999999999.99|decimal:0,2',
             'agents.*.commission_currency' => 'nullable|in:TJS,USD',
@@ -107,7 +107,7 @@ class SavePropertyDealRequest extends FormRequest
                 if ($teams && ! in_array($row['team'] ?? null, ['sale', 'listing'], true)) {
                     $validator->errors()->add("agents.$index.team", 'Укажите сторону участника: продажа или объект.');
                 }
-                if ($teams && isset($row['commission_currency']) && $row['commission_currency'] !== 'TJS') $validator->errors()->add("agents.$index.commission_currency", 'Укажите выплаты участников в сомони (TJS).');
+                if (($teams || $this->input('deal_status') === 'rented') && isset($row['commission_currency']) && $row['commission_currency'] !== 'TJS') $validator->errors()->add("agents.$index.commission_currency", 'Укажите выплаты участников в сомони (TJS).');
                 $key = ($row['agent_id'] ?? '').':'.($teams ? ($row['team'] ?? '') : 'legacy');
                 if (isset($seen[$key])) $validator->errors()->add("agents.$index.agent_id", 'Сотрудник уже добавлен в эту сторону сделки.');
                 $seen[$key] = true;
