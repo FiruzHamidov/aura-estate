@@ -974,6 +974,12 @@ class PropertyController extends Controller
         $this->validateListFilters($request);
 
         $query = $this->baseQueryMyProperties($request);
+        // Intersect the event report's IDs with the normal internal list scope.
+        if ($request->has('report_property_ids')) {
+            $ids = $request->validate(['report_property_ids' => ['required', 'string', 'max:2000',
+                'regex:/^[1-9][0-9]{0,17}(?:,[1-9][0-9]{0,17}){0,99}\z/']]);
+            $query->whereIn('properties.id', explode(',', $ids['report_property_ids']));
+        }
         $this->applyFilters($query, $request);
         $this->applySorts($query, $request->input('sort'), $request->input('dir'));
         $perPage = (int) $request->input('per_page', 20);

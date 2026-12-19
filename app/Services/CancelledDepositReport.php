@@ -63,7 +63,8 @@ final class CancelledDepositReport
             }
         }
         $page = $filters['page'] ?? 1;
-        $rows = (!empty($filters['export']) ? $facts : $facts->forPage($page, 50))->values();
+        $perPage = (int) ($filters['per_page'] ?? 50);
+        $rows = (!empty($filters['export']) ? $facts : $facts->forPage($page, $perPage))->values();
         // Older events predate the creator snapshot. Never substitute the current assignee.
         $missing = $rows->filter(fn ($row) => empty($row['listing_creator_id']))->pluck('property_id')->unique();
         if ($missing->isNotEmpty()) {
@@ -79,7 +80,7 @@ final class CancelledDepositReport
             });
         }
         return ['totals' => $summary($facts), 'by_rop' => array_values(array_map(fn ($r) => ['id' => $r['id'], 'name' => $r['name']] + $summary($r['items']), $byRop)),
-            'data' => $rows, 'page' => $page, 'per_page' => 50,
+            'data' => $rows, 'page' => $page, 'per_page' => $perPage,
             'options' => $options, 'filters' => $filters, 'timezone' => 'Asia/Dushanbe'];
     }
 }
