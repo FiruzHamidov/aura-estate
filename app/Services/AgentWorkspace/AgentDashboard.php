@@ -39,7 +39,8 @@ final class AgentDashboard
         $definitions = [
             'revenue' => ['label' => 'Комиссии участников', 'unit' => 'TJS', 'method' => 'Комиссии агентов из списка участников в модерации проданных и сданных объявлений. Все комиссии участников указаны в сомони и суммируются без пересчёта по курсу. Период определяется датой закрытия. Незаполненные комиссии не учитываются; итог помечается как неполный.'],
             'deals' => ['label' => $kind === 'rental' ? 'Арендные сделки' : ($kind === 'sale' ? 'Продажи' : 'Закрытые сделки'), 'unit' => 'count', 'method' => $dealMethod],
-            'deposits' => ['label' => 'Объекты с задатком', 'unit' => 'count', 'method' => 'Объекты с датой получения задатка в периоде, где сотрудник указан получателем; исключены отменённые стадии. Один объект учитывается один раз.'],
+            'deposits' => ['label' => 'Принято залогов', 'unit' => 'count', 'method' => 'По дате получения и получателю, включая закрытые продажи и аренду. Один объект учитывается один раз. Отменённые залоги исключены.'],
+            'active_deposits' => ['label' => 'В залоге', 'unit' => 'count', 'method' => 'Из принятых за период залогов остаются в статусе «Залог».'],
             'shows' => ['label' => 'Проведённые показы', 'unit' => 'count', 'method' => 'Показы со статусом «Проведён», по дате начала; участие агентом или соагентом не дублирует один показ.'],
             'objects' => ['label' => 'Новые объекты', 'unit' => 'count', 'method' => 'Созданные за период неудалённые объекты, закреплённые за агентом. Это события создания, а не остаток объектов в продаже.'],
             'contracts' => ['label' => 'Подписанные эксклюзивы', 'unit' => 'count', 'method' => 'Эксклюзивные договоры объектов агента с датой подписания в периоде. Это подписанные договоры, а не активные на сегодня.'],
@@ -47,6 +48,11 @@ final class AgentDashboard
         if ($companyIncome) {
             $definitions['revenue']['label'] = 'Доход компании';
             $definitions['revenue']['method'] = 'Учитывается доля компании по дате закрытия сделки без выплат агентам. Для новых аренд это 40% полученной комиссии.';
+        }
+        if ($overview && $actor->hasPermission('property_reports.cancelled_deposits.view')
+            && $actor->hasPermission('property_reports.scope.all') && Schema::hasTable('cancelled_deposits')) {
+            $definitions['cancelled_deposits'] = ['label' => 'Отменено залогов', 'unit' => 'count',
+                'method' => 'По дате отмены из отчёта об отменённых залогах. Повторные отмены учитываются отдельно. Исключены продажи тому же покупателю.'];
         }
         $metrics = [];
         foreach ($definitions as $key => $definition) {
@@ -134,24 +140,33 @@ final class AgentDashboard
         } else {
             $metrics['contracts']['status'] = 'unavailable';
         }
-        if (Schema::hasColumn('properties', 'deposit_received_at') && Schema::hasColumn('properties', 'deposit_user_id')) {
-            $deposits = DB::table('properties')->when(! $overview, fn ($q) => $q->where('deposit_user_id', $actor->id))->whereIn('moderation_status', ['deposit', 'sold', 'rented']);
-            if (Schema::hasColumn('properties', 'deleted_at')) {
-                $deposits->whereNull('deleted_at');
+        if (Schema::hasColumn('properties', 'deposit_received_at')) {
+            $records = app(\App\Services\DepositMetrics::class)->records(
+                $start->toDateString(), $lastDay->toDateString(), recipient: $overview ? null : $actor->id,
+                offer: match ($kind) {'rental' => 'rent', 'sale' => 'sale', default => null},
+            );
+            foreach ($records as $record) {
+                $add('deposits', $record['date']);
+                if ($record['status'] === 'deposit') $add('active_deposits', $record['date']);
             }
-            if ($kind !== 'all') {
-                $deposits->where('offer_type', $kind === 'rental' ? 'rent' : 'sale');
-            }
-            \App\Support\BranchVisibility::records($deposits, 'properties');
-            $dateField = Schema::hasColumn('properties', 'deposit_taken_at') ? 'COALESCE(deposit_received_at, deposit_taken_at)' : 'deposit_received_at';
-            foreach ((clone $deposits)->whereRaw($dateField.' >= ? AND '.$dateField.' < ?', [$fromStorage, $toStorage])->selectRaw($dateField.' as deposit_date')->get() as $d) {
-                $add('deposits', $dateOf($d->deposit_date));
-            }
-            if ((clone $deposits)->whereRaw($dateField.' IS NULL')->exists()) {
-                $metrics['deposits']['status'] = 'partial';
+            $legacy = $records->where('legacy', true)->count();
+            $missing = $records->where('recipient', 0)->count();
+            if ($legacy || $missing) {
+                $metrics['deposits']['method'] .= " Старых записей без отдельного подтверждения — $legacy. Без получателя — $missing.";
             }
         } else {
-            $metrics['deposits']['status'] = 'unavailable';
+            $metrics['deposits']['status'] = $metrics['active_deposits']['status'] = 'unavailable';
+        }
+        if (isset($metrics['cancelled_deposits'])) {
+            $events = app(\App\Services\CancelledDepositReport::class)->events($actor, [
+                'date_from' => $start->toDateString(), 'date_to' => $lastDay->toDateString(),
+            ]);
+            foreach ($events as $event) {
+                $offer = json_decode($event->snapshot, true)['property']['offer_type'] ?? null;
+                if ($kind === 'all' || $offer === ($kind === 'rental' ? 'rent' : 'sale')) {
+                    $add('cancelled_deposits', $dateOf($event->cancelled_at));
+                }
+            }
         }
         if (Schema::hasTable('bookings')) {
             $bookings = DB::table('bookings')->where('status', 'completed')->where('start_time', '>=', $fromStorage)->where('start_time', '<', $toStorage)

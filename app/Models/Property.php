@@ -115,6 +115,7 @@ class Property extends Model
     ];
 
     protected $hidden = [
+        'deposit_confirmed', 'rental_security_amount',
         'offer_source',
         'internal_notes',
         'owner_price',
@@ -236,6 +237,7 @@ class Property extends Model
         'money_holder',
         'money_received_at',
         'contract_signed_at',
+        'deposit_confirmed', 'rental_security_amount',
         'deposit_amount',
         'deposit_currency',
         'deposit_received_at',
