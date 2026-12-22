@@ -2703,6 +2703,128 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertTrue($other->moderationCases()->open()->where('type', 'content_review')->exists());
     }
 
+    public function test_clean_check_applies_staged_price_once_without_hiding_listing(): void
+    {
+        [$agent] = $this->users();
+        $property = $this->publishedProperty($agent, ['price' => 100000]);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $property, $agent, ['price' => 115000]);
+        $this->assertEquals(100000, $property->fresh()->price);
+        $this->assertTrue(Property::publicSearchable()->whereKey($property->id)->exists());
+        $this->runCheck(1);
+        $this->runCheck(1);
+        $this->assertEquals(115000, $property->fresh()->approved_effective_price);
+        $this->assertEquals(115000, $property->fresh()->price);
+        $this->assertSame('approved', $property->moderationCases()->sole()->status);
+        $this->assertDatabaseCount('property_duplicate_checks', 1);
+        $this->assertSame(1, DB::table('property_moderation_events')->where('event_type', 'moderation_case_approved')->count());
+    }
+
+    public function test_clean_duplicate_result_does_not_approve_material_content_changes(): void
+    {
+        [$agent] = $this->users();
+        $p = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 115000, 'rooms' => 3]);
+        $this->runCheck(1);
+        $this->assertSame('pending', $p->fresh()->publication_status);
+        $this->assertTrue($p->moderationCases()->open()->where('type', 'content_review')->exists());
+        $this->assertTrue($p->moderationCases()->open()->where('type', 'price_increase')->exists());
+    }
+
+    public function test_confirmed_price_violation_requires_a_human_even_on_unique_result(): void
+    {
+        [$agent, $rop] = $this->users();
+        $p = $this->publishedProperty($agent);
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 130000]);
+        $old = $p->moderationCases()->sole();
+        $this->moderation()->rejectCase($old, $rop, 'Confirmed violation', confirmedViolation: true);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 125000]);
+        $this->runCheck(1);
+        $this->assertTrue($old->fresh()->blocking);
+        $this->assertSame('pending', $p->fresh()->publication_status);
+        $this->assertSame('price_increase', $p->moderationCases()->open()->sole()->type);
+    }
+
+    public function test_same_rejected_staged_price_is_not_approved_by_resubmission(): void
+    {
+        [$agent, $rop] = $this->users();
+        $p = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 130000]);
+        $this->moderation()->rejectCase($p->moderationCases()->open()->sole(), $rop, 'Wrong price');
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 130000]);
+        $this->runCheck(1);
+        $this->runCheck(2);
+        $this->assertEquals(100000, $p->fresh()->price);
+        $this->assertSame('price_increase', $p->moderationCases()->open()->sole()->type);
+        $this->assertTrue(Property::publicSearchable()->whereKey($p->id)->exists());
+    }
+
+    public function test_withdrawn_staged_price_cannot_be_restored_by_a_late_check(): void
+    {
+        [$agent] = $this->users();
+        $p = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 130000]);
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 95000]);
+        $this->runCheck(1);
+        $this->assertSame('superseded', DB::table('property_duplicate_checks')->find(1)->status);
+        $this->assertEquals(95000, $p->fresh()->price);
+        $this->assertSame(0, $p->moderationCases()->open()->count());
+    }
+
+    public function test_unique_retry_retires_only_the_previous_rejected_price_block(): void
+    {
+        [$agent, $rop] = $this->users();
+        $p = $this->publishedProperty($agent, ['price' => 1111200, 'description' => 'Updated.']);
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 11334441]);
+        $old = $p->moderationCases()->sole();
+        $this->moderation()->rejectCase($old, $rop, 'Incorrect price');
+        $this->assertTrue($old->fresh()->blocking);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 1150000, 'description' => 'Updated']);
+        $this->runCheck(1);
+        $this->assertSame('rejected', $old->fresh()->status);
+        $this->assertFalse($old->fresh()->blocking);
+        $this->assertSame(0, $p->moderationCases()->open()->count());
+        $this->assertEquals(1150000, $p->fresh()->approved_price);
+        $this->assertTrue(Property::publicSearchable()->whereKey($p->id)->exists());
+    }
+
+    public function test_uncertain_failed_duplicate_and_superseded_checks_never_apply_another_price(): void
+    {
+        [$agent, $rop] = $this->users();
+        $p = $this->publishedProperty($agent, ['price' => 100000]);
+        $this->enableAutomaticDuplicates();
+        $worker = app(\App\Jobs\FinalizePropertyDuplicateCheck::class);
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 102000]);
+        foreach (['clarify', 'duplicate', 'failed'] as $n => $decision) {
+            $this->saveChanges($this->moderation(), $p, $agent, ['price' => 110000 + $n]);
+            $worker->handle(DB::table('property_duplicate_checks')->latest('id')->first(), $decision, []);
+            $this->assertEquals(100000, $p->fresh()->price);
+        }
+        $worker->handle(DB::table('property_duplicate_checks')->find(1), 'unique', []);
+        $this->assertEquals(100000, $p->fresh()->price);
+        $this->assertSame('superseded', DB::table('property_duplicate_checks')->find(1)->status);
+        $this->moderation()->approveCase($p->moderationCases()->open()->sole(), $rop);
+        $this->assertEquals(110002, $p->fresh()->price);
+    }
+
+    public function test_human_approval_of_corrected_price_removes_old_price_block(): void
+    {
+        [$agent, $rop] = $this->users();
+        $p = $this->publishedProperty($agent, ['price' => 100000]);
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 130000]);
+        $old = $p->moderationCases()->sole();
+        $this->moderation()->rejectCase($old, $rop, 'Wrong price');
+        $this->saveChanges($this->moderation(), $p, $agent, ['price' => 105000]);
+        $this->moderation()->approveCase($p->moderationCases()->open()->sole(), $rop);
+        $this->assertFalse($old->fresh()->blocking);
+        $this->assertTrue(Property::publicSearchable()->whereKey($p->id)->exists());
+    }
+
     public function test_copy_and_price_edits_keep_approved_listing_visible_until_decision(): void
     {
         [$agent, $rop] = $this->users();

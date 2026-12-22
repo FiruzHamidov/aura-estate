@@ -367,6 +367,7 @@ final class PropertyModerationService
                 ]);
         }
 
+        $priceCase = null;
         foreach ($outcome['cases'] as $caseData) {
             $case = $this->upsertOpenCase(
                 $property,
@@ -379,6 +380,9 @@ final class PropertyModerationService
 
             if (in_array($case->type, [PropertyModerationCase::TYPE_PRICE_INCREASE, PropertyModerationCase::TYPE_CONTENT], true)) {
                 $case->update(['blocking' => ! isset($case->proposed_snapshot['staged_fields'])]);
+            }
+            if ($case->type === PropertyModerationCase::TYPE_PRICE_INCREASE) {
+                $priceCase = $case;
             }
             if ($case->type === PropertyModerationCase::TYPE_DUPLICATE) {
                 $this->syncDuplicateCandidates($case, $outcome['duplicates']);
@@ -399,8 +403,17 @@ final class PropertyModerationService
             ], $this->approvedPricePayload($property->getAttributes())))->saveQuietly();
         }
 
-        if (($outcome['duplicate_check'] ?? false) || (DuplicatePublicationGuard::enforce() && $outcome['duplicates']->isNotEmpty())) {
-            $this->checkDuplicates($property, $actor);
+        $checkPrice = $priceCase && DuplicatePublicationGuard::enforce()
+            && ! $property->requiresExplicitReopening() && ! $property->duplicate_of_property_id
+            && ($property->deal_status ?? 'available') === 'available' && $property->moderation_status !== 'deposit'
+            && ! $property->moderationCases()->open()->whereNotIn('type', [
+                PropertyModerationCase::TYPE_PRICE_INCREASE, PropertyModerationCase::TYPE_DUPLICATE,
+            ])->exists();
+        if (($outcome['duplicate_check'] ?? false) || (DuplicatePublicationGuard::enforce() && $outcome['duplicates']->isNotEmpty())
+            || ($checkPrice && $priceCase->blocking)) {
+            $this->checkDuplicates($property, $actor, $checkPrice ? $priceCase : null);
+        } elseif ($checkPrice && $property->publication_status === self::PUBLICATION_PUBLISHED) {
+            DuplicatePublicationGuard::schedule($property->refresh(), $priceCase, price: $priceCase);
         }
         $updatedTypes = array_column($outcome['cases'], 'type');
         if ($outcome['event']) {
@@ -468,6 +481,7 @@ final class PropertyModerationService
                 'version' => $lockedCase->version + 1,
             ]);
 
+            $this->supersedePriceRejections($lockedCase);
             if (! $this->hasOpenBlockingCases($property)) {
                 $property->forceFill(array_merge([
                     'publication_status' => self::PUBLICATION_PUBLISHED,
@@ -516,6 +530,7 @@ final class PropertyModerationService
                     'decision_comment' => $comment,
                     'version' => $case->version + 1,
                 ]);
+                $this->supersedePriceRejections($case);
                 $this->event($lockedProperty, $case, 'moderation_case_approved', $actor, [
                     'comment' => $comment,
                     'bulk' => true,
@@ -641,6 +656,7 @@ final class PropertyModerationService
                 'decision_comment' => 'BREAK GLASS: '.$reason,
                 'version' => $lockedCase->version + 1,
             ]);
+            $this->supersedePriceRejections($lockedCase);
             if (! $this->hasOpenBlockingCases($property)) {
                 $property->forceFill(array_merge([
                     'publication_status' => self::PUBLICATION_PUBLISHED,
@@ -1217,7 +1233,7 @@ final class PropertyModerationService
         });
     }
 
-    private function checkDuplicates(Property $property, User $actor): void
+    private function checkDuplicates(Property $property, User $actor, ?PropertyModerationCase $price = null): void
     {
         if (! DuplicatePublicationGuard::enabled() || ! in_array($property->publication_status, ['pending', 'published'], true)
             || $property->duplicate_of_property_id || $property->requiresExplicitReopening()
@@ -1234,7 +1250,70 @@ final class PropertyModerationService
             $case = $this->upsertOpenCase($property, PropertyModerationCase::TYPE_DUPLICATE, $actor,
                 $property->approved_content_snapshot, $this->contentSnapshot($property), ['automatic_duplicate_check']);
         }
-        DuplicatePublicationGuard::schedule($property, $case);
+        DuplicatePublicationGuard::schedule($property, $case, price: $price);
+    }
+
+    /** Keep the rejection and its audit trail. Only an approved newer price retires its block. */
+    private function supersedePriceRejections(PropertyModerationCase $approved): void
+    {
+        if ($approved->type !== PropertyModerationCase::TYPE_PRICE_INCREASE || $approved->status !== 'approved') return;
+        PropertyModerationCase::where('property_id', $approved->property_id)->where('id', '<', $approved->id)
+            ->where('type', $approved->type)->where('status', 'rejected')->where('blocking', true)
+            ->update(['blocking' => false, 'version' => DB::raw('version + 1')]);
+    }
+
+    /** Only the locked, current worker with a definitive unique result may call this. */
+    public function approveCheckedPrice(Property $property, PropertyModerationCase $price, int $checkId): void
+    {
+        $proposal = $price->proposed_snapshot;
+        if ($price->property_id != $property->id || $price->type !== PropertyModerationCase::TYPE_PRICE_INCREASE
+            || $price->status !== PropertyModerationCase::STATUS_OPEN
+            || ($proposal['price_check_id'] ?? null) !== $checkId || ($proposal['price_check_version'] ?? null) !== $price->version
+            || $price->escalated_at || $this->hasConfirmedDuplicate($property)
+            || $property->moderationCases()->open()->whereKeyNot($price->id)->exists()
+            || $property->moderationCases()->where('blocking', true)->where('status', 'rejected')
+                ->where(fn ($q) => $q->where('type', '!=', $price->type)->orWhere('id', '>', $price->id))->exists()) {
+            return;
+        }
+
+        // A clear duplicate check cannot overturn a human rejection of the same offer.
+        $lastApproval = $property->moderationCases()->where('type', $price->type)->where('status', 'approved')->max('id');
+        $rejected = $property->moderationCases()->where('type', $price->type)->where('status', 'rejected')
+            ->where('id', '>', $lastApproval ?? 0)->get();
+        foreach ($rejected as $previous) {
+            $old = $previous->proposed_snapshot;
+            if (($old['currency'] ?? null) === ($proposal['currency'] ?? null)
+                && ($old['price'] ?? null) == ($proposal['price'] ?? null)
+                && ($old['discount_price'] ?? null) == ($proposal['discount_price'] ?? null)) {
+                return;
+            }
+        }
+        if ($rejected->isNotEmpty() && Schema::hasTable('employee_trust_events')
+            && EmployeeTrustEvent::whereIn('moderation_case_id', $rejected->modelKeys())
+                ->where('type', 'confirmed_price_manipulation')->whereDoesntHave('reversal')->exists()) {
+            return;
+        }
+
+        $values = $price->blocking ? $property->getAttributes() : ($proposal['staged_fields'] ?? []);
+        if (! isset($values['price'], $values['currency']) || (float) $values['price'] <= 0
+            || (float) $values['price'] !== (float) ($proposal['price'] ?? 0)
+            || ($values['discount_price'] ?? null) != ($proposal['discount_price'] ?? null)
+            || $values['currency'] !== ($proposal['currency'] ?? null)) {
+            return;
+        }
+        $this->applyStaged($property, $price);
+        $staged = ! $price->blocking;
+        $price->update(['status' => 'approved', 'blocking' => false, 'decided_by' => null,
+            'decided_at' => now(), 'version' => $price->version + 1,
+            'decision_comment' => 'Цена одобрена автоматически. Проверка не выявила дублей.']);
+        $this->supersedePriceRejections($price);
+        if ($staged) {
+            $property->forceFill(array_merge($this->approvedPricePayload($property->getAttributes()), [
+                'approved_content_snapshot' => $this->contentSnapshot($property),
+                'moderation_version' => $property->moderation_version + 1,
+            ]))->save();
+        }
+        $this->event($property, $price, 'moderation_case_approved', null, ['source' => 'system', 'check_id' => $checkId]);
     }
 
     /** Called only inside the worker transaction with source, candidate and case locked. */
@@ -1275,6 +1354,11 @@ final class PropertyModerationService
         } elseif (in_array($decision, ['unique', 'clarify'], true)) {
             $case->duplicateCandidates()->where('decision', 'pending')->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => $comment]);
             $case->update(['status' => 'approved', 'blocking' => false, 'decided_at' => now(), 'decision_comment' => $comment, 'version' => $case->version + 1]);
+            if ($decision === 'unique') {
+                $price = $property->moderationCases()->open()->where('type', PropertyModerationCase::TYPE_PRICE_INCREASE)
+                    ->where('blocking', true)->lockForUpdate()->first();
+                if ($price) $this->approveCheckedPrice($property, $price, $checkId);
+            }
             if (! $this->hasOpenBlockingCases($property) && ! $this->hasConfirmedDuplicate($property)) {
                 $this->assertCanPublish($property);
                 $property->forceFill(array_merge([

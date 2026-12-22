@@ -32,9 +32,10 @@ final class FinalizePropertyDuplicateCheck
                 return;
             }
             $additional = false;
-            if ($row->mode === 'enforce') {
-                if (! DuplicatePublicationGuard::enforce() || ! $case || $case->property_id != $source->id || $case->type !== 'duplicate_review' ||
-                    ! $case->blocking || $case->status !== 'open' || $source->publication_status !== 'pending' || $source->requiresExplicitReopening()
+            if (in_array($row->mode, ['enforce', 'price'], true)) {
+                $stagedPrice = $row->mode === 'price';
+                if (! DuplicatePublicationGuard::enforce() || ! $case || $case->property_id != $source->id || $case->type !== ($stagedPrice ? 'price_increase' : 'duplicate_review') ||
+                    $case->blocking === $stagedPrice || $case->status !== 'open' || $source->publication_status !== ($stagedPrice ? 'published' : 'pending') || $source->requiresExplicitReopening()
                     || ($source->deal_status ?? 'available') !== 'available' || $source->moderation_status === 'deposit' || $source->duplicate_of_property_id) {
                     $this->stale($row);
 
@@ -46,13 +47,25 @@ final class FinalizePropertyDuplicateCheck
                     if (! $target || in_array($target->id, $cleared, true) || DuplicatePublicationGuard::input($target) !== $pair['input_hash'] ||
                         ($pair['decision'] === 'duplicate' && (! Property::publicSearchable()->whereKey($target->id)->exists() || $target->duplicate_of_property_id))) {
                         $this->stale($row);
-                        DuplicatePublicationGuard::schedule($source, $case, true);
+                        $price = $stagedPrice ? $case : $source->moderationCases()->open()
+                            ->where('type', PropertyModerationCase::TYPE_PRICE_INCREASE)->lockForUpdate()->first();
+                        $bound = $price && ($price->proposed_snapshot['price_check_id'] ?? null) === $row->id
+                            && ($price->proposed_snapshot['price_check_version'] ?? null) === $price->version;
+                        if (! $stagedPrice || $bound) {
+                            DuplicatePublicationGuard::schedule($source, $case, true, price: $bound ? $price : null);
+                        }
 
                         return;
                     }
                 }
-                $additional = $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors');
-                app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id, $additional);
+                if ($stagedPrice) {
+                    if ($decision === 'unique') {
+                        app(PropertyModerationService::class)->approveCheckedPrice($source, $case, $row->id);
+                    }
+                } else {
+                    $additional = $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors');
+                    app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id, $additional);
+                }
             }
             $confidence = collect($pairs)->where('decision', $decision)->max('ai.confidence');
             DB::table('property_duplicate_checks')->where('id', $row->id)->update([
