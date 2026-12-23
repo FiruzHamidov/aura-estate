@@ -29,7 +29,7 @@ final class CheckPropertyDuplicates implements ShouldQueue
         if (! $row || ! in_array($row->status, ['queued', 'processing'])) {
             return;
         }
-        if (! DuplicatePublicationGuard::enabled() || ($row->mode === 'enforce' && ! DuplicatePublicationGuard::enforce())) {
+        if (! DuplicatePublicationGuard::enabled() || (in_array($row->mode, ['enforce', 'price'], true) && ! DuplicatePublicationGuard::enforce())) {
             $finalize->stale($row);
 
             return;
@@ -39,6 +39,17 @@ final class CheckPropertyDuplicates implements ShouldQueue
             $finalize->stale($row);
 
             return;
+        }
+        if ($row->mode === 'price') {
+            $case = $source->moderationCases()->open()->where('type', 'price_increase')->find($row->moderation_case_id);
+            if (! $case || ($case->proposed_snapshot['price_check_id'] ?? null) !== $row->id
+                || ($case->proposed_snapshot['price_check_version'] ?? null) !== $case->version) {
+                $finalize->stale($row);
+
+                return;
+            }
+            // Price is a similarity signal. Compare the proposed values in memory only.
+            $source->forceFill(array_intersect_key($case->proposed_snapshot['staged_fields'] ?? [], array_flip(['price', 'discount_price', 'currency'])));
         }
         DB::table('property_duplicate_checks')->where('id', $row->id)->where('status', 'queued')->update(['status' => 'processing', 'updated_at' => now()]);
         DuplicateProgress::stage($row->id, 'details');
@@ -59,7 +70,7 @@ final class CheckPropertyDuplicates implements ShouldQueue
                 continue;
             }
             // Live shadow checks may evaluate AI without changing publication. Never send batch audits.
-            $allowExternal = $row->mode === 'enforce' || $this->queue === config('property-duplicates.queue');
+            $allowExternal = in_array($row->mode, ['enforce', 'price'], true) || $this->queue === config('property-duplicates.queue');
             // Bound CPU time even when a cached AI result does not count as a new call.
             if ($allowExternal && config('property-duplicates.ai.auto_redact')) {
                 $allowExternal = $visualAttempts++ < 2;

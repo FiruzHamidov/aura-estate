@@ -127,6 +127,12 @@ final class PropertyDuplicateAIService
         }
         $table = 'property_duplicate_ai_reviews';
         $existing = DB::table($table)->where('pair_key', $key)->first();
+        // Allow one fresh, budgeted evaluation of previously truncated pairs on their next check.
+        // Preserve successful reviews, previous costs and the lock against repeat calls.
+        if ($existing?->status === 'failed' && $existing->error_code === 'invalid_response') {
+            $key = hash('sha256', 'expanded-output-v1:'.$key);
+            $existing = DB::table($table)->where('pair_key', $key)->first();
+        }
         if ($existing) {
             $result = $existing->status === 'completed' ? json_decode($existing->result, true) : null;
             $this->queueConfirmation($existing->id, $result, $inputs, $ids, $left, $right, $inlineConfirmation);
@@ -159,7 +165,7 @@ final class PropertyDuplicateAIService
         $calls++;
         $start = microtime(true);
         $result = null;
-        $data = ['status' => 'failed', 'error_code' => 'invalid_response'];
+        $data = ['status' => 'failed', 'error_code' => 'invalid_verdict'];
         try {
             $client = Http::acceptJson()->baseUrl($base)->withHeaders(['X-Relay-Key' => $relayKey])
                 ->withOptions(['verify' => config('services.openai.relay_certificate') ?: true])
@@ -174,7 +180,8 @@ final class PropertyDuplicateAIService
             }
             $onRequest?->__invoke($anonymous ? 'ai_metrics' : 'ai_photos');
             $response = $client->post('/v1/responses', [
-                'model' => $cfg['model'], 'store' => false, 'max_output_tokens' => 450,
+                // The output allowance includes reasoning tokens before the structured verdict.
+                'model' => $cfg['model'], 'store' => false, 'max_output_tokens' => 1600,
                 'reasoning' => ['effort' => 'low'],
                 'instructions' => $anonymous
                     ? 'Assess whether two listings are the same physical property from anonymized comparison statistics. Optional image is a comparison matrix for up to 12 photos per listing. Dark green exact, light green similar, yellow weak, gray no match. Area tolerance is 2 square meters. Geo matches within 100 m and conflicts beyond 2 km. Photo distances are perceptual hash distances, lower is closer. Repeated images may be shared developer photos, plans or renders. Shared contact alone proves nothing. Different floors, units, rooms or materially different size can indicate separate units. Prefer uncertain if ambiguous. Never infer rooms or visual details, return empty matched_rooms, evidence and contradictions. Confidence 0 to 1.'
@@ -193,7 +200,10 @@ final class PropertyDuplicateAIService
                     $data['cost_usd'] = round(($usage['input_tokens'] * $cfg['input_per_million'] + $usage['output_tokens'] * $cfg['output_per_million']) / 1000000, 6);
                     $data['reserved_cents'] = max($cfg['reserve_cents'], (int) ceil($data['cost_usd'] * 100));
                 }
-                if ($response->json('status') === 'completed') {
+                if ($response->json('status') === 'incomplete') {
+                    $data['error_code'] = $response->json('incomplete_details.reason') === 'max_output_tokens'
+                        ? 'max_output_tokens' : 'incomplete_response';
+                } elseif ($response->json('status') === 'completed') {
                     foreach ($response->json('output', []) as $output) {
                         foreach ($output['content'] ?? [] as $part) {
                             if (($part['type'] ?? '') !== 'output_text') {

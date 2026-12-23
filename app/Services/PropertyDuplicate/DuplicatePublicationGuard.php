@@ -33,15 +33,16 @@ final class DuplicatePublicationGuard
         return hash('sha256', json_encode([$values, $files, config('property-duplicates.version')], JSON_THROW_ON_ERROR));
     }
 
-    public static function schedule(Property $property, ?PropertyModerationCase $case, bool $force = false, ?string $queue = null): void
+    public static function schedule(Property $property, ?PropertyModerationCase $case, bool $force = false, ?string $queue = null, ?PropertyModerationCase $price = null): void
     {
         if (! self::enabled()) {
             return;
         }
-        $mode = $case ? 'enforce' : 'shadow';
+        // A staged price is checked against the live listing without taking it offline.
+        $mode = $case?->type === PropertyModerationCase::TYPE_PRICE_INCREASE ? 'price' : ($case ? 'enforce' : 'shadow');
         $hash = self::input($property);
         $previous = DB::table('property_duplicate_checks')->where('property_id', $property->id)->where('mode', $mode)->latest('id')->first();
-        if (! $force && $previous && $previous->input_hash === $hash && $previous->moderation_case_id == $case?->id
+        if (! $price && ! $force && $previous && $previous->input_hash === $hash && $previous->moderation_case_id == $case?->id
             && in_array($previous->status, ['queued', 'processing', 'completed'], true)) {
             return;
         }
@@ -49,6 +50,13 @@ final class DuplicatePublicationGuard
             'property_id' => $property->id, 'mode' => $mode, 'moderation_case_id' => $case?->id, 'input_hash' => $hash,
             'algorithm_version' => config('property-duplicates.version'), 'status' => 'queued', 'created_at' => now(), 'updated_at' => now(),
         ]);
+        if ($price) {
+            // Price is deliberately absent from the listing identity hash. Bind this
+            // run to the exact price proposal as well, before dispatching the worker.
+            $price->update(['proposed_snapshot' => array_merge($price->proposed_snapshot, [
+                'price_check_id' => $id, 'price_check_version' => $price->version,
+            ])]);
+        }
         CheckPropertyDuplicates::dispatch($id)->onQueue($queue ?? config('property-duplicates.queue'))->afterCommit();
     }
 

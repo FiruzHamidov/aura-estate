@@ -2685,6 +2685,13 @@ class PropertyController extends Controller
         $cases = Schema::hasTable('property_moderation_cases')
             ? $property->moderationCases()->with(['parentCase', 'submitter.role', 'duplicateCandidates.candidateProperty.photos'])->latest()->get()
             : collect();
+        $price = $cases->first(fn ($case) => $case->type === PropertyModerationCase::TYPE_PRICE_INCREASE && $case->status === 'open');
+        if ($price && ($checkId = $price->proposed_snapshot['price_check_id'] ?? null)
+            && Schema::hasTable('property_duplicate_checks')) {
+            $status = DB::table('property_duplicate_checks')->where('property_id', $property->id)->where('id', $checkId)->value('status');
+            $price->setAttribute('price_check_status', in_array($status, ['queued', 'processing'], true)
+                && $price->version === ($price->proposed_snapshot['price_check_version'] ?? null) ? 'checking' : 'manual');
+        }
         $cases->each(function (PropertyModerationCase $case) use ($user): void {
             $blockedReason = $this->moderationAccess->decisionBlockReason($user, $case);
             $case->setAttribute('can_decide', $blockedReason === null);
