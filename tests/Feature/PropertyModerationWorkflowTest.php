@@ -3085,6 +3085,43 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseHas('property_duplicate_ai_reviews', ['status'=>'failed','error_code'=>'http_503']);
     }
 
+    public function test_truncated_duplicate_reviews_never_decide_and_legacy_failures_retry_once_within_budget(): void
+    {
+        [$agent] = $this->users();
+        $a = $this->publishedProperty($agent);
+        $b = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        config(['property-duplicates.ai.enabled' => true, 'property-duplicates.ai.daily_limit' => 1,
+            'services.openai.base_url' => 'https://relay.invalid', 'services.openai.relay_shared_key' => 'fake']);
+        $http = \Illuminate\Support\Facades\Http::class;
+        $answer = ['decision' => 'different_property', 'confidence' => 1, 'matched_rooms' => [], 'evidence' => [], 'contradictions' => []];
+        $output = [['content' => [['type' => 'output_text', 'text' => json_encode($answer)]]]];
+        $http::fake(['relay.invalid/*' => $http::sequence()
+            ->push(['status' => 'incomplete', 'incomplete_details' => ['reason' => 'max_output_tokens'],
+                'usage' => ['input_tokens' => 200, 'output_tokens' => 450], 'output' => $output])
+            ->push(['status' => 'completed', 'usage' => ['input_tokens' => 200, 'output_tokens' => 809], 'output' => $output])]);
+        $ai = app(\App\Services\PropertyDuplicate\PropertyDuplicateAIService::class);
+        $calls = 0;
+        $this->assertNull($ai->review($a, $b, [], [], $calls, anonymous: true));
+        $table = DB::table('property_duplicate_ai_reviews');
+        $this->assertSame('max_output_tokens', $table->sole()->error_code);
+        $this->assertNull($table->sole()->result);
+        $this->assertGreaterThan(0, $table->sole()->cost_usd);
+
+        $table->update(['error_code' => 'invalid_response']);
+        $this->assertNull($ai->review($a, $b, [], [], $calls, anonymous: true));
+        $http::assertSentCount(1);
+        config(['property-duplicates.ai.daily_limit' => 2]);
+        $result = $ai->review($a, $b, [], [], $calls, anonymous: true);
+        $this->assertSame('different_property', $result['decision']);
+        config(['property-duplicates.ai.daily_limit' => 3]);
+        $this->assertEquals($result, $ai->review($a, $b, [], [], $calls, anonymous: true));
+        $http::assertSentCount(2);
+        $http::assertSent(fn ($request) => $request['max_output_tokens'] === 1600);
+        $this->assertDatabaseHas('property_duplicate_ai_reviews', ['status' => 'failed', 'error_code' => 'invalid_response']);
+        $this->assertDatabaseCount('property_duplicate_ai_reviews', 2);
+    }
+
     public function test_pending_audit_runs_anonymously_when_images_are_missing_without_resolving_the_case(): void
     {
         [$agent] = $this->users();
