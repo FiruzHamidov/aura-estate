@@ -76,7 +76,7 @@ final class PropertyModerationNotifier
 
         $body = match ($event) {
             'duplicate_check_passed' => "Проверка объявления #{$property->id} завершена. Дубли не обнаружены.",
-            'duplicate_clarification_required' => "Объявление #{$property->id}. Дубль не подтверждён. Сверьте совпавшие характеристики и фотографии. Проверка дублей не препятствует публикации.",
+            'duplicate_clarification_required' => "Объявление #{$property->id}. Дубль не подтверждён. Сверьте совпавшие характеристики и фотографии. Для публикации требуется решение администратора.",
             'duplicate_check_failed' => "Автоматическая проверка объявления №{$property->id} не завершилась. Решение примет администратор.",
             'duplicate_confirmed' => "Объявление №{$property->id} заблокировано как дубль. Откройте карточку, чтобы посмотреть совпадения.",
             default => $body,

@@ -40,7 +40,7 @@ final class AutomaticPhotoRedaction
         $empty = [[], []];
         try {
             $sides = [$this->previews($source, $left), $this->previews($other, $right)];
-            if (min(array_map('count', $sides)) < 2) {
+            if (count($sides[0]) < 2 || ($source->id !== $other->id && count($sides[1]) < 2)) {
                 return $empty;
             }
             $batch = array_column(array_merge(...$sides), 1);

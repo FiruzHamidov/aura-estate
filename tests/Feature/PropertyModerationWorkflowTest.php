@@ -2609,7 +2609,7 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseCount('property_duplicate_checks', 1);
     }
 
-    public function test_inconclusive_visual_check_queues_a_second_batch_after_publication(): void
+    public function test_inconclusive_visual_check_queues_a_second_batch_before_publication(): void
     {
         [$agent] = $this->users();
         $original = $this->publishedProperty($agent);
@@ -2622,7 +2622,7 @@ class PropertyModerationWorkflowTest extends TestCase
         $finalizer = app(\App\Jobs\FinalizePropertyDuplicateCheck::class);
         $finalizer->handle($row, 'clarify', [$pair]);
         $finalizer->handle($row, 'clarify', [$pair]);
-        $this->assertTrue($this->moderation()->isPublic($copy->fresh()));
+        $this->assertFalse($this->moderation()->isPublic($copy->fresh()));
         \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\ReviewAdditionalInteriors::class, 1);
         $url = "/api/properties/{$copy->id}/duplicate-status";
         $this->actingAs($agent)->getJson($url)->assertJsonPath('duplicate_check.stage', 'additional')
@@ -2691,16 +2691,16 @@ class PropertyModerationWorkflowTest extends TestCase
         $other = $this->publishedProperty($agent, $common + ['address' => 'ул. Убайди Зоконӣ д. 2', 'owner_phone' => '900555666']);
         $this->runCheck(1);
         $this->assertDatabaseHas('property_duplicate_checks', ['decision' => 'clarify']);
-        $this->assertSame('published', $other->fresh()->publication_status);
-        $this->assertTrue(Property::publicSearchable()->whereKey($other->id)->exists());
+        $this->assertSame('pending', $other->fresh()->publication_status);
+        $this->assertFalse(Property::publicSearchable()->whereKey($other->id)->exists());
         $this->actingAs($rop)->getJson("/api/properties/{$other->id}/duplicate-status")->assertOk()
-            ->assertJsonPath('duplicate_check.status','clarify')->assertJsonPath('duplicate_check.advisory', true)->assertJsonCount(1,'duplicate_check.matches')->assertJsonMissingPath('duplicate_check.owner_phone');
+            ->assertJsonPath('duplicate_check.status','clarify')->assertJsonPath('duplicate_check.advisory', false)->assertJsonCount(1,'duplicate_check.matches')->assertJsonMissingPath('duplicate_check.owner_phone');
         $this->saveChanges($this->moderation(), $other, $agent, ['address' => 'Рудаки 22']);
         $this->runCheck(2);
         $this->assertDatabaseHas('property_duplicate_checks', ['id' => 2, 'decision' => 'unique']);
-        // The independent address change still needs content moderation.
-        $this->assertSame('pending', $other->fresh()->publication_status);
-        $this->assertTrue($other->moderationCases()->open()->where('type', 'content_review')->exists());
+        // This listing had no previously published version before the correction.
+        $this->assertSame('published', $other->fresh()->publication_status);
+        $this->assertFalse($other->moderationCases()->open()->exists());
     }
 
     public function test_clean_check_applies_staged_price_once_without_hiding_listing(): void
@@ -2771,6 +2771,8 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->saveChanges($this->moderation(), $p, $agent, ['price' => 95000]);
         $this->runCheck(1);
         $this->assertSame('superseded', DB::table('property_duplicate_checks')->find(1)->status);
+        $this->assertEquals(100000, $p->fresh()->price);
+        $this->runCheck(2);
         $this->assertEquals(95000, $p->fresh()->price);
         $this->assertSame(0, $p->moderationCases()->open()->count());
     }
@@ -2825,18 +2827,55 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertTrue(Property::publicSearchable()->whereKey($p->id)->exists());
     }
 
+    public function test_price_cut_with_a_possible_duplicate_waits_for_admin(): void
+    {
+        [$agent, $rop] = $this->users();
+        $other = $this->publishedProperty($agent);
+        $p = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $this->saveChanges($this->moderation(), $p, $agent, ['price'=>90000]);
+        $pair = ['id'=>$other->id, 'decision'=>'clarify','signals'=>[], 'score'=>80,
+            'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($other)];
+        app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle(DB::table('property_duplicate_checks')->sole(), 'clarify', [$pair]);
+        $this->assertEquals(100000, $p->fresh()->price);
+        $review = $p->moderationCases()->open()->where('type','duplicate_review')->sole();
+        $this->assertSame('pending',$review->duplicateCandidates()->sole()->decision);
+        $this->assertFalse(app(PropertyModerationAccess::class)->canDecideCase($rop,$review));
+        $this->assertTrue(app(PropertyModerationAccess::class)->canDecideCase($this->duplicateAdmin(),$review));
+    }
+
+    public function test_ai_can_clear_an_area_correction_only_after_a_unique_result(): void
+    {
+        [$agent] = $this->users();
+        $p = $this->publishedProperty($agent, ['total_area'=>70]);
+        $this->enableAutomaticDuplicates();
+        config(['property-duplicates.ai.enabled'=>true,'services.openai.base_url'=>'https://relay.invalid','services.openai.relay_shared_key'=>'fake']);
+        $http = \Illuminate\Support\Facades\Http::class;
+        $answer = ['decision'=>'approve','confidence'=>0.99,'reason'=>'consistent'];
+        $http::fake(['relay.invalid/*'=>$http::response(['status'=>'completed','output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($answer)]]]]])]);
+        $this->saveChanges($this->moderation(), $p, $agent, ['total_area'=>71]);
+        $this->runCheck(1);
+        $this->assertSame('pending',$p->fresh()->publication_status);
+        $case=$p->moderationCases()->open()->sole();
+        app()->call([new \App\Jobs\ReviewListingChanges(1,$case->id,$case->version),'handle']);
+        $this->assertSame('published',$p->fresh()->publication_status);
+        $this->assertSame('approved',$case->fresh()->status);
+    }
+
     public function test_copy_and_price_edits_keep_approved_listing_visible_until_decision(): void
     {
         [$agent, $rop] = $this->users();
         $property = $this->publishedProperty($agent, ['price' => 100000, 'description' => 'First version']);
         $this->enableAutomaticDuplicates();
         $this->saveChanges($this->moderation(), $property, $agent, ['price' => 90000, 'description' => 'First version!']);
+        $this->assertEquals(100000, $property->fresh()->price);
+        $this->runCheck(1);
         $this->assertEquals(90000, $property->fresh()->price);
         $this->saveChanges($this->moderation(), $property, $agent, ['price' => 110000, 'description' => 'Totally new long and different listing copy']);
         $this->assertTrue(Property::publicSearchable()->whereKey($property->id)->exists());
         $this->assertEquals(90000, $property->fresh()->price);
         $this->assertEquals('First version!', $property->fresh()->description);
-        $this->assertDatabaseCount('property_duplicate_checks', 0);
+        $this->assertDatabaseCount('property_duplicate_checks', 1);
         $this->moderation()->approveAllCases($property, $rop, $property->fresh()->moderation_version);
         $this->assertEquals(110000, $property->fresh()->price);
         $this->assertEquals('Totally new long and different listing copy', $property->fresh()->description);

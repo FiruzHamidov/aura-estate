@@ -200,6 +200,11 @@ final class PropertyModerationAccess
             return 'duplicate_check_running';
         }
 
+        if ($case->type === PropertyModerationCase::TYPE_PRICE_INCREASE && $case->escalated_at
+            && $case->property->moderationCases()->open()->where('type', PropertyModerationCase::TYPE_DUPLICATE)->exists()) {
+            return 'duplicate_admin_required';
+        }
+
         if ($case->escalated_at && ($user->usesAssignedGroupScope() || ! $user->hasPermission('properties.manage_all'))) {
             return 'duplicate_escalated';
         }

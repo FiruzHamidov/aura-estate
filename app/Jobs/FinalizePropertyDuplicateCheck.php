@@ -3,10 +3,10 @@
 namespace App\Jobs;
 
 use App\Models\Property;
-use App\Services\PropertyDuplicate\DuplicateProgress;
-use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use App\Models\PropertyModerationCase;
+use App\Services\PropertyDuplicate\DuplicateProgress;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
+use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use App\Services\PropertyModeration\PropertyModerationService;
 use Illuminate\Support\Facades\DB;
 
@@ -18,9 +18,9 @@ final class FinalizePropertyDuplicateCheck
             ->update(['status' => 'superseded', 'completed_at' => now(), 'updated_at' => now()]);
     }
 
-    public function handle(object $row, string $decision, array $pairs): void
+    public function handle(object $row, string $decision, array $pairs, bool $secondPass = false): void
     {
-        DB::transaction(function () use ($row, $decision, $pairs) {
+        DB::transaction(function () use ($row, $decision, $pairs, $secondPass) {
             $properties = Property::whereIn('id', [$row->property_id, ...array_column($pairs, 'id')])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $source = $properties->get($row->property_id);
             $case = $row->moderation_case_id ? PropertyModerationCase::lockForUpdate()->find($row->moderation_case_id) : null;
@@ -31,7 +31,9 @@ final class FinalizePropertyDuplicateCheck
 
                 return;
             }
-            $additional = false;
+            if ($latest->decision === 'clarify' && ! $secondPass) {
+                return;
+            }
             if (in_array($row->mode, ['enforce', 'price'], true)) {
                 $stagedPrice = $row->mode === 'price';
                 if (! DuplicatePublicationGuard::enforce() || ! $case || $case->property_id != $source->id || $case->type !== ($stagedPrice ? 'price_increase' : 'duplicate_review') ||
@@ -58,13 +60,41 @@ final class FinalizePropertyDuplicateCheck
                         return;
                     }
                 }
+                if (! $secondPass && $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors')) {
+                    DB::table('property_duplicate_checks')->where('id', $row->id)->update([
+                        'status' => 'processing', 'decision' => 'clarify', 'updated_at' => now(),
+                        'evidence' => json_encode($pairs, JSON_THROW_ON_ERROR),
+                    ]);
+                    DuplicateProgress::stage($row->id, 'additional');
+                    ReviewAdditionalInteriors::dispatch($row->id)->onQueue(config('property-duplicates.queue'))->afterCommit();
+
+                    return;
+                }
                 if ($stagedPrice) {
+                    if (($case->proposed_snapshot['price_check_id'] ?? null) !== $row->id ||
+                        ($case->proposed_snapshot['price_check_version'] ?? null) !== $case->version) {
+                        $this->stale($row);
+
+                        return;
+                    }
                     if ($decision === 'unique') {
                         app(PropertyModerationService::class)->approveCheckedPrice($source, $case, $row->id);
+                    } elseif ($pairs && in_array($decision, ['duplicate', 'clarify'], true)) {
+                        $case->update(['escalated_at' => now(), 'decision_comment' => 'Цена не изменена. Проверьте возможный дубль.', 'version' => $case->version + 1]);
+                        $review = $source->moderationCases()->firstOrCreate(['type' => 'duplicate_review', 'status' => 'open'], [
+                            'blocking' => false, 'submitted_at' => now(), 'version' => 1, 'reason_codes' => ['duplicate_candidates'],
+                        ]);
+                        foreach ($pairs as $pair) {
+                            if ($pair['decision'] !== 'different') {
+                                $review->duplicateCandidates()->firstOrCreate(['candidate_property_id' => $pair['id']], [
+                                    'score' => min(100, $pair['score']), 'signals' => $pair['signals'], 'candidate_snapshot' => $pair, 'decision' => 'pending',
+                                ]);
+                            }
+                        }
+                        $review->increment('version');
                     }
                 } else {
-                    $additional = $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors');
-                    app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id, $additional);
+                    app(PropertyModerationService::class)->finishAutomaticReview($source, $case, $decision, $pairs, $row->id);
                 }
             }
             $confidence = collect($pairs)->where('decision', $decision)->max('ai.confidence');
@@ -72,9 +102,13 @@ final class FinalizePropertyDuplicateCheck
                 'status' => $decision === 'failed' ? 'failed' : 'completed', 'decision' => $decision, 'confidence' => $confidence,
                 'evidence' => json_encode($pairs, JSON_THROW_ON_ERROR), 'updated_at' => now(), 'completed_at' => now(),
             ]);
-            if ($additional) {
-                DuplicateProgress::stage($row->id, 'additional');
-                ReviewAdditionalInteriors::dispatch($row->id)->onQueue(config('property-duplicates.queue'))->afterCommit();
+            if ($row->mode === 'enforce' && in_array($decision, ['unique', 'clarify'], true)) {
+                foreach ($source->moderationCases()->open()->where('blocking', true)->get() as $content) {
+                    if (ReviewListingChanges::eligible($content)) {
+                        ReviewListingChanges::dispatch($row->id, $content->id, $content->version)
+                            ->onQueue(config('property-duplicates.queue'))->afterCommit();
+                    }
+                }
             }
         }, 3);
     }
