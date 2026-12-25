@@ -2546,6 +2546,38 @@ class PropertyModerationWorkflowTest extends TestCase
         }
     }
 
+    public function test_repeat_submission_requires_the_same_author_contact_terms_and_recent_matching_files(): void
+    {
+        [$agent] = $this->users();
+        $disk = \Illuminate\Support\Facades\Storage::fake('public');
+        $original = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        $copy = $this->publishedProperty($agent);
+        foreach ([$original, $copy] as $p) {
+            foreach ([1,2,3] as $idx) {
+                $path = "{$p->id}-$idx.png";
+                $image = imagecreatetruecolor(96,96);
+                imagefilledrectangle($image,0,0,48,48,$idx*10000);
+                imagepng($image,$disk->path($path));
+                $p->photos()->create(['file_path'=>$path,'position'=>$idx]);
+            }
+            app(\App\Services\PropertyDuplicate\PhotoFingerprintService::class)->forProperty($p);
+            $p->forceFill(['owner_client_id'=>1,'owner_phone'=>'900111222','branch_id'=>1,'agent_id'=>$agent->id,
+                'location_id'=>1,'address'=>'Садбарг','landmark'=>'Магазин','description'=>str_repeat('квартира ',6),
+                'rooms'=>2,'total_area'=>60,'floor'=>5,'total_floors'=>10,'type_id'=>2]);
+        }
+        $pair=['ai'=>['source'=>'anonymous_statistics','decision'=>'same_property','confidence'=>.98],
+            'signals'=>['phone'=>20,'geo'=>5,'owner'=>25],'physical'=>true];
+        $rule=\App\Services\PropertyDuplicate\RepeatSubmission::class;
+        $this->assertTrue($rule::matches($copy,$original,$pair));
+        $this->assertFalse($rule::matches($copy,$original,['conflicts'=>['unit']]+$pair));
+        $copy->price++;
+        $this->assertFalse($rule::matches($copy,$original,$pair));
+        $copy->price=$original->price;
+        $copy->created_at=$original->created_at->addMinutes(6);
+        $this->assertFalse($rule::matches($copy,$original,$pair));
+    }
+
     public function test_late_visual_confirmation_archives_only_the_newer_unchanged_listing_once(): void
     {
         [$agent] = $this->users();
