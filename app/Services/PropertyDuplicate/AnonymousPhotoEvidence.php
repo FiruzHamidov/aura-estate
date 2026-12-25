@@ -24,9 +24,9 @@ final class AnonymousPhotoEvidence
                     + $comparison->distance($a['dhash'], $b['dhash']);
                 $color = match (true) {
                     $a['sha256'] === $b['sha256'] => 0x006747,
-                    $distance <= 14 => 0x69c79b,
-                    $distance <= 30 => 0xffce70,
-                    default => 0xeeeeee,
+                    $distance <= 14 => 0x69C79B,
+                    $distance <= 30 => 0xFFCE70,
+                    default => 0xEEEEEE,
                 };
                 imagefilledrectangle($image, $x * 32, $y * 32, $x * 32 + 30, $y * 32 + 30, $color);
             }
@@ -46,6 +46,13 @@ final class AnonymousPhotoEvidence
             'residential_section_id', 'geo', 'description', 'price'];
 
         return [
+            'floor_gap' => $left->floor > 0 && $right->floor > 0 ? abs($left->floor - $right->floor) : null,
+            'same_submitter' => $left->created_by && $left->created_by == $right->created_by,
+            'same_developer' => $left->developer_id && $left->developer_id == $right->developer_id,
+            'identical_description' => trim((string) $left->description) !== '' && $left->description === $right->description,
+            'same_landmark' => trim((string) $left->landmark) !== '' && $left->landmark === $right->landmark,
+            'minutes_apart' => $left->created_at && $right->created_at ? (int) abs($left->created_at->diffInMinutes($right->created_at)) : null,
+            'reused_photo_counts' => [count(array_filter(array_column($a, 'is_common_image'))), count(array_filter(array_column($b, 'is_common_image')))],
             'matching_fields' => array_values(array_intersect($flags, array_keys($pair['signals']))),
             'different_fields' => array_values(array_intersect($flags, $pair['conflicts'])),
             'same_contact' => $pair['owner'],

@@ -408,7 +408,7 @@ final class PropertyModerationService
             && ($property->deal_status ?? 'available') === 'available' && $property->moderation_status !== 'deposit'
             && ! $property->moderationCases()->open()->whereNotIn('type', [
                 PropertyModerationCase::TYPE_PRICE_INCREASE, PropertyModerationCase::TYPE_DUPLICATE,
-            ])->exists();
+            ])->when($priceCase->blocking, fn($q)=>$q->where('type','!=',PropertyModerationCase::TYPE_CONTENT))->exists();
         if (($outcome['duplicate_check'] ?? false) || (DuplicatePublicationGuard::enforce() && $outcome['duplicates']->isNotEmpty())
             || ($checkPrice && $priceCase->blocking)) {
             $this->checkDuplicates($property, $actor, $checkPrice ? $priceCase : null);
@@ -1026,7 +1026,14 @@ final class PropertyModerationService
                 $this->trustEvent($case, $actor, 'confirmed_duplicate', $comment);
                 $this->event($property, $case, 'duplicate_confirmed', $actor, ['candidate_property_id' => $candidate->candidate_property_id]);
             } elseif (! $case->duplicateCandidates()->where('decision', PropertyDuplicateCandidate::DECISION_PENDING)->exists()) {
-                return $this->approveCase($case, $actor, $comment);
+                $resolved = $this->approveCase($case, $actor, $comment);
+                // A human dismissal clears only the reviewed pairs. Re-run against current
+                // inventory before resuming independent edits, including any proposed price.
+                if ($resolved->publication_status === 'pending' && $resolved->moderationCases()->open()->get()
+                    ->contains(fn($edit)=>\App\Jobs\ReviewListingChanges::eligible($edit))) {
+                    $this->recheckPending($resolved);
+                }
+                return $resolved;
             }
 
             return $property->fresh();
@@ -1239,16 +1246,30 @@ final class PropertyModerationService
         return DB::transaction(function () use ($property) {
             $p = Property::lockForUpdate()->findOrFail($property->id);
             $cases = $p->moderationCases()->open()->lockForUpdate()->get();
+            if ($p->publication_status === 'pending' && $p->deal_status === 'client_denied' && $p->moderation_status === 'denied'
+                && $cases->count() === 1 && $cases->first()->type === 'initial_review' && !$cases->first()->escalated_at) {
+                $obsolete=$cases->first();
+                $obsolete->update(['status'=>'withdrawn','blocking'=>false,'version'=>$obsolete->version+1,'decided_at'=>now(),
+                    'decision_comment'=>'Клиент отказался. Для повторной публикации верните объект в работу.']);
+                $p->forceFill(['publication_status'=>'archived','moderation_version'=>$p->moderation_version+1])->save();
+                $this->event($p,$obsolete,'moderation_case_withdrawn',null,['source'=>'client_denied'],false);
+                return true;
+            }
             if (!DuplicatePublicationGuard::enforce() || $p->publication_status !== 'pending' || $p->moderation_status !== 'pending'
                 || $p->requiresExplicitReopening() || $p->duplicate_of_property_id || ($p->deal_status ?? 'available') !== 'available'
-                || $cases->isEmpty() || $cases->contains('type','duplicate_review') || $cases->contains('type','appeal')
+                || $cases->isEmpty() || $cases->contains('type','appeal')
                 || $this->hasConfirmedDuplicate($p)) return false;
-            $case = PropertyModerationCase::create([
+            $case = $cases->firstWhere('type','duplicate_review');
+            if ($case && (!$case->blocking || $case->escalated_at || !in_array('automatic_duplicate_check',$case->reason_codes ?? [],true)
+                || DuplicatePublicationGuard::running($case) || $case->duplicateCandidates()->whereNotNull('decided_by')->exists())) return false;
+            if ($case) $case->increment('version');
+            $case ??= PropertyModerationCase::create([
                 'property_id'=>$p->id,'type'=>'duplicate_review','status'=>'open','blocking'=>true,'version'=>1,
                 'submitted_at'=>now(),'submitted_by'=>null,'reason_codes'=>['automatic_duplicate_check'],
                 'baseline_snapshot'=>$p->approved_content_snapshot,'proposed_snapshot'=>$this->contentSnapshot($p),
             ]);
-            DuplicatePublicationGuard::schedule($p,$case,true);
+            $price = $cases->firstWhere('type','price_increase');
+            DuplicatePublicationGuard::schedule($p,$case,true,price: $price?->blocking ? $price : null);
             return true;
         },3);
     }
@@ -1256,16 +1277,18 @@ final class PropertyModerationService
     /** The caller has validated the AI result, check identity and locked the listing and case. */
     public function approveListingChanges(Property $property, PropertyModerationCase $case, int $checkId): bool
     {
-        if ($this->hasConfirmedDuplicate($property) || $property->moderationCases()->whereKeyNot($case->id)
-            ->where(fn($q)=>$q->where('status','open')->orWhere(fn($r)=>$r->where('status','rejected')->where('blocking',true)))->exists()) return false;
+        if ($this->hasConfirmedDuplicate($property) || $property->moderationCases()->where('status','rejected')->where('blocking',true)->exists()) return false;
         $this->assertCanPublish($property);
         $case->update(['status'=>'approved','blocking'=>false,'decided_by'=>null,'decided_at'=>now(),
             'decision_comment'=>'Изменения проверены ИИ. Дубли не обнаружены.', 'version'=>$case->version+1]);
+        $this->event($property,$case,'moderation_case_approved',null,['source'=>'listing_changes','check_id'=>$checkId]);
+        $price = $property->moderationCases()->open()->where('type','price_increase')->where('blocking',true)->lockForUpdate()->first();
+        if ($price) $this->approveCheckedPrice($property,$price,$checkId);
+        if ($this->hasOpenBlockingCases($property)) return true;
         $property->forceFill(array_merge([
             'publication_status'=>'published','moderation_status'=>Property::PUBLIC_MODERATION_STATUS,
             'approved_content_snapshot'=>$this->contentSnapshot($property),'moderation_version'=>$property->moderation_version+1,
         ],$this->approvedPricePayload($property->getAttributes())))->save();
-        $this->event($property,$case,'moderation_case_approved',null,['source'=>'listing_changes','check_id'=>$checkId]);
         return true;
     }
 
@@ -1305,6 +1328,10 @@ final class PropertyModerationService
         if ($price->property_id != $property->id || $price->type !== PropertyModerationCase::TYPE_PRICE_INCREASE
             || $price->status !== PropertyModerationCase::STATUS_OPEN
             || ($proposal['price_check_id'] ?? null) !== $checkId || ($proposal['price_check_version'] ?? null) !== $price->version
+            || ($proposal['currency'] ?? null) !== ($price->baseline_snapshot['currency'] ?? null)
+            || ($price->baseline_snapshot['effective_price'] ?? 0) <= 0
+            || ($proposal['effective_price'] ?? 0) > 1.5 * $price->baseline_snapshot['effective_price']
+            || ($proposal['effective_price'] ?? 0) < 0.5 * $price->baseline_snapshot['effective_price']
             || $price->escalated_at || $this->hasConfirmedDuplicate($property)
             || $property->moderationCases()->open()->whereKeyNot($price->id)->exists()
             || $property->moderationCases()->where('blocking', true)->where('status', 'rejected')
@@ -1393,6 +1420,20 @@ final class PropertyModerationService
         } elseif ($decision === 'unique') {
             $case->duplicateCandidates()->where('decision', 'pending')->update(['decision' => 'not_duplicate', 'decided_at' => now(), 'comment' => $comment]);
             $case->update(['status' => 'approved', 'blocking' => false, 'decided_at' => now(), 'decision_comment' => $comment, 'version' => $case->version + 1]);
+            // A separate promotion request never grants paid placement through listing approval.
+            foreach ($property->moderationCases()->open()->whereIn('type',['initial_review','content_review'])->lockForUpdate()->get() as $change) {
+                if (!$change->blocking || $change->decided_by || isset($change->proposed_snapshot['staged_fields'])) continue;
+                $promotion = $change->type === 'initial_review' && $change->reason_codes === ['promotion_requested']
+                    && !$change->escalated_at && $property->listing_type === 'regular'
+                    && $property->promotions()->where('status','requested')->exists();
+                $phone = $change->reason_codes === ['quality:suspicious_owner_phone']
+                    && \App\Jobs\ReviewListingChanges::eligible($change)
+                    && \App\Support\InternationalPhone::e164($property->owner_phone) !== null;
+                if (!$promotion && !$phone) continue;
+                $change->update(['status'=>'approved','blocking'=>false,'decided_at'=>now(),'version'=>$change->version+1,
+                    'decision_comment'=>$promotion ? 'Обычная публикация разрешена. Продвижение согласуется отдельно.' : 'Формат номера подтверждён. Дубли не обнаружены.']);
+                $this->event($property,$change,'moderation_case_approved',null,['source'=>'system','check_id'=>$checkId]);
+            }
             $price = $property->moderationCases()->open()->where('type', PropertyModerationCase::TYPE_PRICE_INCREASE)
                 ->where('blocking', true)->lockForUpdate()->first();
             if ($price) $this->approveCheckedPrice($property, $price, $checkId);
