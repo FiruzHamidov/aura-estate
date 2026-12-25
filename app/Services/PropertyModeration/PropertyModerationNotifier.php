@@ -76,9 +76,9 @@ final class PropertyModerationNotifier
 
         $body = match ($event) {
             'duplicate_check_passed' => "Проверка объявления #{$property->id} завершена. Дубли не обнаружены.",
-            'duplicate_clarification_required' => \App\Services\PropertyDuplicate\UnitClarification::shell($property)
-                ? "Объявление #{$property->id}. Сравните похожие квартиры в карточке. Укажите отличия или подтвердите совпадение. Спорные случаи проверит администратор."
-                : "Объявление #{$property->id}. Дубль не подтверждён. Сверьте совпавшие характеристики и фотографии. Для публикации требуется решение администратора.",
+            'duplicate_clarification_required' => str_starts_with((string) $case?->decision_comment, 'Вероятный дубль.')
+                ? "Объявление #{$property->id}. Вероятный дубль. Публикация приостановлена до решения администратора."
+                : "Объявление #{$property->id}. Сравните объекты в карточке. Укажите отличия или подтвердите совпадение. Спорные случаи проверит администратор.",
             'duplicate_check_failed' => "Автоматическая проверка объявления №{$property->id} не завершилась. Решение примет администратор.",
             'duplicate_confirmed' => "Объявление №{$property->id} заблокировано как дубль. Откройте карточку, чтобы посмотреть совпадения.",
             default => $body,
@@ -101,7 +101,8 @@ final class PropertyModerationNotifier
                 $type,
                 $title,
                 $body,
-                $event.':'.($case?->id ?? 'property'),
+                $event.':'.($case?->id ?? 'property').($event === 'duplicate_clarification_required'
+                    ? (str_starts_with((string) $case?->decision_comment, 'Вероятный дубль.') ? ':probable' : ':evidence') : ''),
                 $case?->type === PropertyModerationCase::TYPE_DUPLICATE ? '/apartment/'.$property->id : ($case ? '/profile/moderation#case-'.$case->id : null),
             );
         }

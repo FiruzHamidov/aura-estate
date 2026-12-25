@@ -63,7 +63,7 @@ final class ReviewAdditionalInteriors implements ShouldQueue
         foreach ($pairs as &$pair) {
             $first = $pair['ai'] ?? null;
             if ($pair['decision'] !== 'clarify' || ! empty($pair['prior_review']) ||
-                ($first['source'] ?? null) !== 'automatic_interiors' || ! empty($first['contradictions']) || $first['decision'] === 'different_property') {
+                 !in_array($first['source'] ?? null, ['automatic_interiors','anonymous_statistics'], true) || ! empty($first['contradictions']) || $first['decision'] === 'different_property') {
                 continue;
             }
             $other = Property::publicSearchable()->find($pair['id']);
@@ -88,7 +88,12 @@ final class ReviewAdditionalInteriors implements ShouldQueue
                 if ($next && $next['source'] === 'automatic_interiors') {
                     $pair['first_ai'] = $first;
                     $pair['ai'] = $next;
-                    $verdict = app(DuplicateDecisionEngine::class)->decide($pair, $pair['photos'], $next);
+                    $engine = app(DuplicateDecisionEngine::class);
+                    $verdict = $engine->decide($pair, $pair['photos'], $next);
+                    if ($first['decision'] !== 'same_property' && $next['decision'] === 'different_property'
+                        && count(array_unique($next['contradictions'] ?? [])) >= 2) {
+                        $verdict = $engine->separateFloors($source, $other, $pair, $pair['photos'], $next, $verdict);
+                    }
                     // Opposite visual verdicts still need a human.
                     if ($verdict !== 'different' || $first['decision'] !== 'same_property') {
                         $pair['decision'] = $verdict;

@@ -1388,6 +1388,9 @@ final class PropertyModerationService
             'failed' => 'Не удалось завершить проверку. Требуется проверка администратора.',
             default => 'Есть спорные совпадения. Публикация ожидает решения администратора.',
         };
+        if ($decision === 'clarify' && collect($pairs)->contains('probable_duplicate', true)) {
+            $comment = 'Вероятный дубль. Совпадают файлы и интерьеры нескольких комнат. Требуется решение администратора.';
+        }
         if ($decision !== 'unique') $this->suspendPromotions($property);
         if ($decision !== 'failed') {
             $case->duplicateCandidates()->where('decision', 'pending')->whereNotIn('candidate_property_id',array_column($pairs,'id'))
