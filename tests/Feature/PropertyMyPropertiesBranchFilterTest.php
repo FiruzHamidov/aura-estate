@@ -770,6 +770,41 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
             ->assertJsonMissingPath('data.0.report_rop')->assertJsonMissingPath('data.0.report_commission');
     }
 
+    public function test_internal_rejections_include_only_archived_duplicates_with_permission_and_decision_details(): void
+    {
+        [$actor, $author, $published] = $this->consistencyFixture();
+        (require database_path('migrations/2026_09_04_100000_add_property_moderation_workflow.php'))->up();
+        $published->refresh();
+        $url = '/api/my-properties?moderation_status=rejected&include_archived_duplicates=true';
+        foreach (['manual', 'auto', 'withdrawn'] as $kind) {
+            $row = $published->replicate()->forceFill(['moderation_status' => $kind === 'auto' ? 'rejected' : 'deleted',
+                'publication_status' => 'archived', 'duplicate_of_property_id' => $kind === 'withdrawn' ? null : $published->id]);
+            $row->saveQuietly();
+            if ($kind === 'withdrawn') continue;
+            $case = \App\Models\PropertyModerationCase::create(['property_id' => $row->id, 'type' => 'duplicate_review',
+                'status' => 'rejected', 'blocking' => false, 'submitted_by' => $actor->id, 'submitted_at' => now(),
+                'decided_at' => now(), 'decided_by' => $kind === 'manual' ? $author->id : null,
+                'decision_comment' => 'Повторная публикация', 'version' => 1]);
+        }
+        $this->getJson($url)->assertOk()->assertJsonPath('total', 1)->assertJsonMissingPath('data.0.rejection');
+        $actor->role->forceFill(['permissions' => ['properties.list.internal', 'properties.list.scope.all',
+            'properties.edit', 'properties.duplicates.view']])->save();
+        Sanctum::actingAs($actor->fresh());
+        Schema::create('property_duplicate_checks', function (Blueprint $t) {
+            $t->id();
+            $t->integer('moderation_case_id');
+            $t->string('decision');
+            $t->string('status');
+        });
+        \Illuminate\Support\Facades\DB::table('property_duplicate_checks')->insert(['moderation_case_id' => $case->id,
+            'decision' => 'duplicate', 'status' => 'completed']);
+        $response = $this->getJson($url)->assertOk()->assertJsonPath('total', 2)
+            ->assertJsonPath('data.0.rejection.comment', 'Повторная публикация')
+            ->assertJsonPath('data.0.rejection.reason', 'Подтверждённый дубль');
+        $this->assertEqualsCanonicalizing(['ИИ', 'Сотрудник'], collect($response->json('data'))->pluck('rejection.author')->all());
+        $this->getJson($url, ['X-Aura-Client-Presentation' => '1'])->assertOk()->assertJsonMissingPath('data.0.rejection');
+    }
+
     public function test_publication_metadata_and_totals_explain_hidden_active_records_without_changing_them(): void
     {
         [$actor, $other, $published] = $this->consistencyFixture();
@@ -798,6 +833,7 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $before = \Illuminate\Support\Facades\DB::table('properties')->orderBy('id')->get()->toJson();
         $url = '/api/my-properties?moderation_status=approved&responsible_user_id='.$actor->id;
         $response = $this->getJson($url.'&include_publication_summary=1&per_page=100')->assertOk()
+            ->assertJsonPath('public_offers', ['sale' => 1, 'rent' => 0])
             ->assertJsonPath('total', 10)->assertJsonPath('publication_summary', ['total' => 10, 'published' => 1, 'not_published' => 9]);
         $rows = collect($response->json('data'))->keyBy('id');
         $this->assertSame(['is_public' => true, 'reason_codes' => []], $rows[$published->id]['publication_visibility']);
