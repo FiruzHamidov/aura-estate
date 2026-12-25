@@ -580,8 +580,12 @@ class ExternalPropertyRequestFeatureTest extends TestCase
         $this->patchJson('/api/external/property-requests/'.$id, ['owner_name' => 'Owner'])->assertOk()
             ->assertJsonPath('owner_additional_phone', '+77011234567');
         Sanctum::actingAs($internal);
-        $converted = $this->postJson('/api/external-agent-requests/'.$id.'/convert', ['status_id' => $status->id])->assertCreated();
+        (require database_path('migrations/2026_11_26_130000_add_offer_source_and_internal_notes_to_properties.php'))->up();
+        $this->postJson('/api/external-agent-requests/'.$id.'/convert', ['status_id' => $status->id], ['Origin' => 'https://aura.tj'])
+            ->assertUnprocessable()->assertJsonStructure(['details' => ['errors' => ['offer_source']]]);
+        $converted = $this->postJson('/api/external-agent-requests/'.$id.'/convert', ['status_id' => $status->id, 'offer_source' => 'realtor'])->assertCreated();
         $property = Property::findOrFail($converted->json('data.id'));
+        $this->assertSame('realtor', $property->offer_source);
         $this->assertSame('+77011234567', $property->ownerClient->additional_phone);
         $this->assertSame('900555013', $property->ownerClient->phone);
 

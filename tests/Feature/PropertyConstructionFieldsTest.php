@@ -20,6 +20,13 @@ class PropertyConstructionFieldsTest extends TestCase
         $type = \App\Models\PropertyType::create(['name' => 'Apartment']);
         Sanctum::actingAs($user);
         $payload = ['type_id' => $type->id, 'price' => 150000, 'currency' => 'TJS', 'offer_type' => 'sale'];
+        foreach ([[], ['offer_source' => null], ['offer_source' => '  '], ['offer_source' => 'invalid']] as $fields) {
+            $this->postJson('/api/properties', $payload + $fields, ['Origin' => 'https://aura.tj'])
+                ->assertUnprocessable()->assertJsonStructure(['details' => ['errors' => ['offer_source']]]);
+        }
+        $this->postJson('/api/properties', $payload + ['__request_id' => (string) \Illuminate\Support\Str::uuid()])
+            ->assertUnprocessable()->assertJsonStructure(['details' => ['errors' => ['offer_source']]]);
+        $this->assertDatabaseCount('properties', 0);
         $id = $this->postJson('/api/properties', $payload + ['offer_source' => 'owner', 'internal_notes' => 'Показ после 18:00'])
             ->assertOk()->assertJsonPath('offer_source', 'owner')->assertJsonPath('internal_notes', 'Показ после 18:00')->json('id');
         $this->getJson('/api/properties/'.$id)->assertOk()->assertJsonPath('internal_notes', 'Показ после 18:00');

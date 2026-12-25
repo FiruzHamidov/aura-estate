@@ -7,6 +7,7 @@ use App\Models\ExternalPropertyRequestPhoto;
 use App\Models\User;
 use App\Services\ExternalPropertyRequestService;
 use App\Services\PropertyModeration\PropertyModerationService;
+use App\Support\PropertyOfferSource;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -389,7 +390,10 @@ class ExternalPropertyRequestController extends Controller
 
         $incoming = $request->except(['copy_photos']);
         $merged = array_merge($this->service->prefillPayload($externalPropertyRequest, $user), $incoming);
-        $validated = Validator::make($merged, $this->convertRules())->validate();
+        $validated = Validator::make($merged, [
+            ...$this->convertRules(),
+            'offer_source' => PropertyOfferSource::creationRule($request, $user),
+        ], PropertyOfferSource::MESSAGES)->validate();
 
         $property = $this->service->convert(
             $externalPropertyRequest,

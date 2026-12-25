@@ -20,6 +20,7 @@ use App\Services\PropertySearchArea;
 use App\Services\PublicPropertyPresenter;
 use App\Services\PropertyQualityService;
 use App\Support\ClientAccess;
+use App\Support\PropertyOfferSource;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
@@ -3291,7 +3292,8 @@ class PropertyController extends Controller
             'branch_group_id' => 'nullable|integer|exists:branch_groups,id',
             'owner_phone' => ['nullable', 'string', 'max:30', new \App\Rules\InternationalPhoneNumber],
             'owner_name' => 'nullable|string|max:255',
-            'offer_source' => 'sometimes|nullable|string|in:contractor,intermediary,realtor,owner',
+            'offer_source' => $isUpdate ? 'sometimes|nullable|'.PropertyOfferSource::VALUES
+                : PropertyOfferSource::creationRule($request, $this->crmAuthUser()),
             'internal_notes' => 'sometimes|nullable|string|max:5000',
             'owner_client_id' => 'nullable|exists:clients,id',
             'object_key' => 'nullable|string|max:255',
@@ -3320,7 +3322,7 @@ class PropertyController extends Controller
             'is_business_owner' => 'sometimes|boolean',
             'is_full_apartment' => 'sometimes|boolean',
             'is_for_aura' => 'sometimes|boolean',
-        ]);
+        ], PropertyOfferSource::MESSAGES);
 
         if (array_key_exists('mortgage_availability_status', $validated)) {
             $validated['is_mortgage_available'] = $validated['mortgage_availability_status'] === 'available';
