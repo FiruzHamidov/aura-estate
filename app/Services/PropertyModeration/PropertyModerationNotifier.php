@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Models\PropertyModerationCase;
 use App\Models\PropertyPromotion;
 use App\Models\User;
+use App\Support\Notifications\NotificationCategory;
 use App\Support\Notifications\NotificationType;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Schema;
@@ -78,7 +79,7 @@ final class PropertyModerationNotifier
             'duplicate_check_passed' => "Проверка объявления #{$property->id} завершена. Дубли не обнаружены.",
             'duplicate_clarification_required' => str_starts_with((string) $case?->decision_comment, 'Вероятный дубль.')
                 ? "Объявление #{$property->id}. Вероятный дубль. Публикация приостановлена до решения администратора."
-                : "Объявление #{$property->id}. Сравните объекты в карточке. Укажите отличия или подтвердите совпадение. Спорные случаи проверит администратор.",
+                : "Объявление #{$property->id}. «Открыть» → вверху карточки выберите ответ → «Отправить на проверку».",
             'duplicate_check_failed' => "Автоматическая проверка объявления №{$property->id} не завершилась. Решение примет администратор.",
             'duplicate_confirmed' => "Объявление №{$property->id} заблокировано как дубль. Откройте карточку, чтобы посмотреть совпадения.",
             default => $body,
@@ -206,7 +207,8 @@ final class PropertyModerationNotifier
                 'user_id' => $recipient->id,
                 'actor_id' => $actor?->id,
                 'type' => $type,
-                'category' => 'property',
+                'category' => str_starts_with($dedupe, 'duplicate_clarification_required:') && str_ends_with($dedupe, ':evidence')
+                    ? NotificationCategory::WORKFLOW : 'property',
                 'status' => 'pending',
                 'priority' => NotificationType::defaultPriority($type),
                 'channels' => ['in_app'],

@@ -2803,7 +2803,20 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertDatabaseMissing('notifications', ['title' => 'Есть похожие объявления']);
         app()->call([new \App\Jobs\ReviewAdditionalInteriors($row->id), 'handle']);
         $this->getJson($url)->assertJsonPath('duplicate_check.status', 'clarify');
-        $this->assertDatabaseHas('notifications', ['user_id' => $agent->id, 'title' => 'Есть похожие объявления']);
+        $notice = DB::table('notifications')->where('user_id', $agent->id)->where('title', 'Есть похожие объявления')->sole();
+        $this->assertSame('workflow', $notice->category);
+        $this->assertSame('/apartment/'.$copy->id, $notice->action_url);
+        $this->assertStringContainsString('Отправить на проверку', $notice->body);
+        $migration = require database_path('migrations/2026_12_25_170000_route_duplicate_clarifications_to_workflow.php');
+        DB::table('notifications')->where('id', $notice->id)->update(['read_at'=>now()]);
+        $migration->down();
+        $this->assertDatabaseHas('notifications', ['id'=>$notice->id,'category'=>'property']);
+        $migration->up();
+        $migration->up();
+        $updated = DB::table('notifications')->find($notice->id);
+        $this->assertNotNull($updated->read_at);
+        $this->assertSame($notice->body, $updated->body);
+        $this->assertSame('workflow', $updated->category);
     }
 
     public function test_live_duplicate_phase_is_private_and_failure_stops_the_spinner(): void
