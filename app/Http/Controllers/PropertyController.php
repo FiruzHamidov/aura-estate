@@ -984,7 +984,12 @@ class PropertyController extends Controller
                 'regex:/^[1-9][0-9]{0,17}(?:,[1-9][0-9]{0,17}){0,99}\z/']]);
             $query->whereIn('properties.id', explode(',', $ids['report_property_ids']));
         }
-        $this->applyFilters($query, $request);
+        $includeDuplicates = $request->input('moderation_status') === 'rejected'
+            && $request->boolean('include_archived_duplicates')
+            && $request->user()->hasPermission('properties.duplicates.view')
+            && ! \App\Support\ClientPresentation::enabled()
+            && Schema::hasColumn('properties', 'duplicate_of_property_id');
+        $this->applyFilters($query, $request, $includeDuplicates);
         $this->applySorts($query, $request->input('sort'), $request->input('dir'));
         $perPage = (int) $request->input('per_page', 20);
 
@@ -1026,7 +1031,8 @@ class PropertyController extends Controller
         $visibility = app(PropertyPublicationVisibility::class)->forProperties($result->getCollection());
         $callControls = app(\App\Services\Crm\OwnerCallService::class)->forProperties($result->getCollection(), $request->user());
         $badges = app(\App\Services\PropertyDuplicate\DuplicateStatus::class)->badges($result->getCollection(), $request->user());
-        $result->through(function (Property $property) use ($visibility, $request, $callControls, $badges): array {
+        $rejections = app(PropertyPublicationVisibility::class)->rejections($result->getCollection(), $request->user());
+        $result->through(function (Property $property) use ($visibility, $request, $callControls, $badges, $rejections): array {
             $responsible = $property->agent?->only(['id', 'name', 'photo']);
             $property->unsetRelation('agent');
             $depositReceiver = $property->depositUser?->only(['id', 'name']);
@@ -1035,6 +1041,7 @@ class PropertyController extends Controller
             if ($this->canAccessOwnerPrice($request->user(), $property)) {
                 $payload['owner_price'] = $property->owner_price;
             }
+            if (isset($rejections[$property->id])) $payload['rejection'] = $rejections[$property->id];
             if (isset($badges[$property->id])) $payload['duplicate_status'] = $badges[$property->id];
             return [...$payload, 'responsible_agent' => $responsible,
                 'report_deposit_receiver' => $depositReceiver,
@@ -1045,7 +1052,11 @@ class PropertyController extends Controller
         $payload = $result->toArray();
         if ($summary !== null) $payload['security_summary'] = $summary;
         if ($publicationQuery !== null) {
-            $published = $publicationQuery->withoutEagerLoads()->reorder()->publicSearchable()->count();
+            $counts = $publicationQuery->withoutEagerLoads()->reorder()->publicSearchable()
+                ->select('properties.offer_type')->selectRaw('COUNT(*) as quantity')
+                ->groupBy('properties.offer_type')->toBase()->pluck('quantity', 'offer_type');
+            $published = $counts->sum();
+            $payload['public_offers'] = ['sale' => (int) $counts->get('sale', 0), 'rent' => (int) $counts->get('rent', 0)];
             $payload['publication_summary'] = ['total' => $result->total(), 'published' => $published,
                 'not_published' => max(0, $result->total() - $published)];
         }
@@ -1852,7 +1863,7 @@ class PropertyController extends Controller
     }
 
     // ==== Единая фильтрация для списка и карты ====
-    private function applyFilters(Builder $query, Request $request): void
+    private function applyFilters(Builder $query, Request $request, bool $includeDuplicates = false): void
     {
         if ($request->has('owner_phone')) {
             abort_unless(
@@ -1976,7 +1987,13 @@ class PropertyController extends Controller
             $available = ['pending', 'approved', 'rejected', 'draft', 'deleted', 'sold', 'rented', 'sold_by_owner', 'denied', 'deposit'];
             $statuses = array_values(array_intersect($toArray($request->input('moderation_status')), $available));
             if (! empty($statuses)) {
-                $query->whereIn('moderation_status', $statuses);
+                $query->where(function (Builder $scope) use ($statuses, $includeDuplicates) {
+                    $scope->whereIn('moderation_status', $statuses);
+                    if ($includeDuplicates) {
+                        $scope->orWhere(fn (Builder $duplicates) => $duplicates->where('moderation_status', 'deleted')
+                            ->where('publication_status', 'archived')->whereNotNull('duplicate_of_property_id'));
+                    }
+                });
             }
         }
 

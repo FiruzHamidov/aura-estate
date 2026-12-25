@@ -2,6 +2,7 @@
 
 namespace App\Services\Crm;
 
+use App\Models\Client;
 use App\Models\ClientNeed;
 use App\Models\Deal;
 use App\Models\DealPipeline;
@@ -14,6 +15,63 @@ class ClientNeedDealService
         private readonly DealBoardService $boardService,
         private readonly AuditLogger $auditLogger,
     ) {}
+
+    /** Caller holds the client and open need locks. A historical link prevents recreation. */
+    public function syncClaimedNeed(ClientNeed $need, User $actor, bool $preview = false): array
+    {
+        $linked = Deal::withTrashed()->where(function ($query) use ($need) {
+            $query->where('client_need_id', $need->id)
+                ->orWhere(fn ($legacy) => $legacy->whereNull('client_need_id')
+                    ->whereHas('lead', fn ($lead) => $lead->withTrashed()->where('client_need_id', $need->id)));
+        })->with(['stage', 'pipeline'])->orderBy('id')->lockForUpdate()->get();
+        if ($linked->isEmpty()) {
+            if (! $preview) $this->ensureForNeed($need, $actor);
+
+            return [['create', null, null]];
+        }
+
+        return $this->transferSales($linked, $need->client_id, $actor, $preview);
+    }
+
+    /** A sale can originate from a lead without a need. Keep it separate from need history. */
+    public function syncStandaloneSales(Client $client, User $actor, bool $preview = false, array $ids = []): array
+    {
+        $deals = Deal::query()->where('client_id', $client->id)->whereNull('client_need_id')
+            ->where(fn ($q) => $q->whereNull('lead_id')->orWhereHas('lead', fn ($lead) => $lead
+                ->withTrashed()->whereNull('client_need_id')))
+            ->when($ids, fn ($q) => $q->whereIn('id', $ids))
+            ->with(['stage', 'pipeline'])->orderBy('id')->lockForUpdate()->get();
+
+        return $this->transferSales($deals, $client->id, $actor, $preview);
+    }
+
+    private function transferSales(iterable $deals, int $clientId, User $actor, bool $preview): array
+    {
+        $changes = [];
+        foreach ($deals as $deal) {
+            if ($deal->trashed() || ! $deal->stage || $deal->is_closed || $deal->stage->is_lost
+                || (int) $deal->client_id !== $clientId
+                || $deal->pipeline?->type !== DealPipeline::TYPE_SALES
+                || in_array($deal->pipeline->code, [DealPipeline::CODE_PROPERTY_CONTROL, DealPipeline::CODE_HR_RECRUITMENT], true)) {
+                continue;
+            }
+
+            $assignment = ['responsible_agent_id' => $actor->id, 'branch_id' => $actor->branch_id,
+                'branch_group_id' => $actor->branch_group_id];
+            $before = $deal->only(array_keys($assignment));
+            $deal->fill($assignment);
+            if (! $deal->isDirty()) continue;
+
+            $changes[] = ['transfer', $deal->id, $before['responsible_agent_id']];
+            if ($preview) continue;
+
+            $deal->fill(['updated_by' => $actor->id])->save();
+            $this->auditLogger->log($deal, $actor, 'responsible_agent_changed', $before, $assignment,
+                'Сделка передана вместе с клиентом из каталога.', ['source' => 'client_catalog']);
+        }
+
+        return $changes;
+    }
 
     /** Called after need authorization, inside the client's write transaction. */
     public function ensureForNeed(ClientNeed $need, User $actor): Deal

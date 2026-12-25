@@ -232,21 +232,31 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
             $table->dateTime('end_time')->nullable();
             $table->timestamps();
         });
-        foreach (['crm_deals', 'leads'] as $name) {
-            Schema::create($name, function (Blueprint $table) use ($name) {
-                $table->id();
-                $table->unsignedBigInteger('client_id');
-                $table->dateTime('next_activity_at')->nullable();
-                $table->dateTime('closed_at')->nullable();
-                if ($name === 'leads') {
-                    $table->dateTime('last_activity_at')->nullable();
-                    $table->dateTime('first_contacted_at')->nullable();
-                    $table->dateTime('next_follow_up_at')->nullable();
-                }
-                $table->softDeletes();
-                $table->timestamps();
-            });
-        }
+        Schema::create('leads', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('client_id');
+            $table->unsignedBigInteger('client_need_id')->nullable();
+            $table->dateTime('next_activity_at')->nullable();
+            $table->dateTime('closed_at')->nullable();
+            $table->dateTime('last_activity_at')->nullable();
+            $table->dateTime('first_contacted_at')->nullable();
+            $table->dateTime('next_follow_up_at')->nullable();
+            $table->softDeletes();
+            $table->timestamps();
+        });
+
+        (require database_path('migrations/2026_03_07_121000_create_crm_deal_pipelines_table.php'))->up();
+        Schema::table('crm_deal_pipelines', function (Blueprint $table) {
+            $table->string('code')->nullable();
+            $table->string('type')->default('sales');
+        });
+        Schema::table('crm_deals', function (Blueprint $table) {
+            $table->foreignId('client_need_id')->nullable()->constrained('client_needs')->nullOnDelete();
+            $table->unsignedBigInteger('branch_group_id')->nullable();
+            $table->unsignedBigInteger('updated_by')->nullable();
+            $table->text('note')->nullable();
+        });
+        Schema::table('crm_deals', fn (Blueprint $table) => $table->dateTime('next_activity_at')->nullable());
         Schema::create('crm_tasks', function (Blueprint $table) {
             $table->id();
             $table->string('related_entity_type');
@@ -916,6 +926,56 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $this->getJson('/api/client-catalog/counts')->assertUnauthorized();
     }
 
+    public function test_claim_moves_only_open_sales_deals_and_retry_does_not_duplicate(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        $owner = $this->createUser($agent->role, $branch, 'Previous owner');
+        $client = $this->unattendedClient($branch, $owner, 'Existing deals');
+        foreach (['open', 'closed', 'deleted', 'lost', 'legacy'] as $state) {
+            $this->catalogNeed($client, 1200000, ['responsible_agent_id' => $owner->id]);
+            $id = DB::table('client_needs')->max('id');
+            $legacy = $state === 'legacy';
+            DB::table('crm_deals')->insert([
+                'client_id' => $client->id, 'client_need_id' => $legacy ? null : $id,
+                'lead_id' => $legacy ? DB::table('leads')->insertGetId(['client_need_id' => $id, 'client_id' => $client->id]) : null,
+                'title' => $state, 'responsible_agent_id' => $owner->id, 'pipeline_id' => 1,
+                'stage_id' => $state === 'lost' ? DB::table('crm_deal_stages')->where('is_lost', true)->value('id') : 1,
+                'closed_at' => $state === 'closed' ? now() : null, 'deleted_at' => $state === 'deleted' ? now() : null,
+            ]);
+        }
+        DB::table('crm_deals')->insert(['client_id' => $client->id, 'title' => 'standalone',
+            'responsible_agent_id' => $owner->id, 'pipeline_id' => 1, 'stage_id' => 1]);
+        Sanctum::actingAs($agent);
+        for ($i = 0; $i < 2; $i++) $this->postJson('/api/client-catalog/'.$client->id.'/claim')->assertOk();
+        $this->assertDatabaseCount('crm_deals', 6);
+        $this->assertEqualsCanonicalizing(['open', 'legacy', 'standalone'], DB::table('crm_deals')
+            ->where('responsible_agent_id', $agent->id)->pluck('title')->all());
+        $this->assertSame(3, DB::table('crm_audit_logs')->where('auditable_type', \App\Models\Deal::class)->count());
+    }
+
+    public function test_catalog_claim_rolls_back_and_historical_repair_is_explicit_and_idempotent(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        $client = $this->unattendedClient($branch, $agent, 'Missing deal');
+        $this->catalogNeed($client, 1200000, ['responsible_agent_id' => $agent->id]);
+        $id = DB::table('client_needs')->max('id');
+        Sanctum::actingAs($agent);
+        DB::table('crm_deal_pipelines')->update(['is_active' => false]);
+        $this->postJson('/api/client-catalog/'.$client->id.'/claim')->assertStatus(422);
+        $this->assertDatabaseCount('client_catalog_claims', 0);
+        DB::table('crm_deal_pipelines')->update(['is_active' => true]);
+        DB::table('client_catalog_claims')->insert(['client_id' => $client->id, 'user_id' => $agent->id,
+            'claimed_on' => now()->toDateString(), 'created_at' => now()]);
+        $this->artisan('crm:reconcile-catalog-deals')->expectsOutput('Preview: 1')->assertSuccessful();
+        $this->artisan('crm:reconcile-catalog-deals', ['--apply' => true])->assertFailed();
+        $this->assertDatabaseCount('crm_deals', 0);
+        foreach ([1, 0] as $count) {
+            $this->artisan('crm:reconcile-catalog-deals', ['--apply' => true, '--need' => [(string) $id]])
+                ->expectsOutput('Applied: '.$count)->assertSuccessful();
+        }
+        $this->assertDatabaseCount('crm_deals', 1);
+    }
+
     public function test_claim_transfers_client_and_open_needs_and_reveals_phone_only_to_claimant(): void
     {
         [$agent, $branch] = $this->prepareAgentContext();
@@ -927,6 +987,8 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         Sanctum::actingAs($agent);
         $this->getJson('/api/client-catalog')->assertOk()->assertJsonMissingPath('data.0.phone');
         $this->postJson('/api/client-catalog/'.$client->id.'/claim')->assertOk()->assertJsonPath('data.phone', $client->phone);
+        $this->assertDatabaseCount('crm_deals', 1);
+        $this->assertDatabaseHas('crm_deals', ['client_id' => $client->id, 'responsible_agent_id' => $agent->id]);
         $this->assertDatabaseHas('clients', ['id' => $client->id, 'responsible_agent_id' => $agent->id, 'branch_id' => $branch->id, 'created_by' => $owner->id]);
         $this->assertDatabaseHas('client_needs', ['client_id' => $client->id, 'closed_at' => null, 'responsible_agent_id' => $agent->id]);
         $this->assertDatabaseHas('client_needs', ['client_id' => $client->id, 'responsible_agent_id' => $owner->id]);
@@ -1147,7 +1209,7 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
             } else {
                 $type = explode('_', $activity)[0];
                 $table = ['deal' => 'crm_deals', 'lead' => 'leads', 'showing' => 'bookings'][$type];
-                $id = DB::table($table)->insertGetId(array_merge($old, [$type === 'showing' ? 'crm_client_id' : 'client_id' => $client->id],
+                $id = DB::table($table)->insertGetId(array_merge($old, $type === 'deal' ? ['pipeline_id' => 1, 'stage_id' => 1] : [], [$type === 'showing' ? 'crm_client_id' : 'client_id' => $client->id],
                     in_array($activity, ['deal', 'lead']) ? ['updated_at' => now()] : []));
                 if (str_ends_with($activity, '_audit')) {
                     DB::table('crm_audit_logs')->insert(['auditable_type' => $type === 'deal' ? \App\Models\Deal::class : \App\Models\Lead::class,
@@ -1262,7 +1324,6 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         Setting::whereKey(ClientAccess::VISIBILITY_SETTING_KEY)->update(['value' => ClientAccess::VISIBILITY_OWN_ONLY]);
         $agent = $this->createUser($owner->role, $branch, 'New responsible');
         $client = $this->unattendedClient($sourceBranch, $owner, 'Contact before claim');
-        $this->mock(\App\Services\Crm\ClientNeedDealService::class, fn ($mock) => $mock->shouldReceive('ensureForNeed')->once()->andReturn(new \App\Models\Deal));
         Sanctum::actingAs($agent);
         $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonPath('data.0.phone', $client->phone);
         $this->getJson('/api/clients/'.$client->id)->assertForbidden();
@@ -1277,6 +1338,8 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $this->postJson('/api/client-catalog/'.$client->id.'/needs', $payload)->assertConflict();
         Sanctum::actingAs($owner);
         $this->postJson('/api/client-catalog/'.$client->id.'/needs', $payload)->assertConflict();
+        $this->assertDatabaseCount('crm_deals', 1);
+        $this->assertDatabaseHas('crm_deals', ['client_need_id' => $response->json('id'), 'responsible_agent_id' => $agent->id]);
         $this->assertDatabaseCount('client_needs', 1);
         $this->assertDatabaseCount('client_catalog_claims', 1);
     }
@@ -1317,7 +1380,10 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         [$owner, $branch] = $this->prepareAgentContext();
         $agent = $this->createUser($owner->role, $branch, 'Failed deal actor');
         $client = $this->unattendedClient($branch, $owner, 'No partial need');
-        $this->mock(\App\Services\Crm\ClientNeedDealService::class, fn ($mock) => $mock->shouldReceive('ensureForNeed')->once()->andThrow(new \RuntimeException('Deal failure')));
+        $this->mock(\App\Services\Crm\ClientNeedDealService::class, function ($mock) {
+            $mock->shouldReceive('syncStandaloneSales')->once()->andReturn([]);
+            $mock->shouldReceive('ensureForNeed')->once()->andThrow(new \RuntimeException('Deal failure'));
+        });
         Sanctum::actingAs($agent);
         $this->postJson('/api/client-catalog/'.$client->id.'/needs', ['type_id' => 1, 'status_id' => 1])->assertStatus(500);
         $this->assertDatabaseCount('client_needs', 0);

@@ -151,8 +151,14 @@ final class ClientCatalogService
             $before = $client->only(['responsible_agent_id', 'branch_id', 'branch_group_id']);
             $client->forceFill(['responsible_agent_id' => $user->id, 'branch_id' => $user->branch_id, 'branch_group_id' => $user->branch_group_id])->save();
             // Keep open needs with their newly responsible employee; closed history is preserved.
-            $client->needs()->whereNull('closed_at')->where(fn (Builder $q) => $q->whereNull('status_id')->orWhereHas('status', fn (Builder $statuses) => $statuses->where('is_closed', false)))
-                ->update(['responsible_agent_id' => $user->id]);
+            $openNeeds = $client->needs()->whereNull('closed_at')->where(fn (Builder $q) => $q->whereNull('status_id')->orWhereHas('status', fn (Builder $statuses) => $statuses->where('is_closed', false)))
+                ->orderBy('id')->lockForUpdate()->get();
+            $deals = app(ClientNeedDealService::class);
+            foreach ($openNeeds as $need) {
+                $need->forceFill(['responsible_agent_id' => $user->id])->save();
+                $deals->syncClaimedNeed($need, $user);
+            }
+            $deals->syncStandaloneSales($client, $user);
             app(AuditLogger::class)->log($client, $user, 'responsible_agent_changed', $before,
                 $client->only(['responsible_agent_id', 'branch_id', 'branch_group_id']),
                 'Клиент взят из общего каталога.', ['source' => 'client_catalog', 'claimed_on' => $today]);
