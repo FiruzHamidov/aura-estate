@@ -805,6 +805,27 @@ class PropertyMyPropertiesBranchFilterTest extends TestCase
         $this->getJson($url, ['X-Aura-Client-Presentation' => '1'])->assertOk()->assertJsonMissingPath('data.0.rejection');
     }
 
+    public function test_deposit_hides_public_listing_until_cancelled_without_archiving_or_hiding_from_staff(): void
+    {
+        [$actor, , $property] = $this->consistencyFixture();
+        (require database_path('migrations/2026_09_04_100000_add_property_moderation_workflow.php'))->up();
+        $property->refresh();
+        $visibility = app(\App\Services\PropertyPublicationVisibility::class);
+        $moderation = app(\App\Services\PropertyModeration\PropertyModerationService::class);
+        foreach ([['deposit', 'deposit'], ['available', 'deposit'], ['deposit', 'approved']] as [$deal, $status]) {
+            $property->forceFill(['deal_status' => $deal, 'moderation_status' => $status])->saveQuietly();
+            $this->assertFalse($moderation->isPublic($property));
+            $this->assertSame(['deal_deposit'], $visibility->forProperty($property)['reason_codes']);
+            $this->getJson('/api/my-properties?moderation_status='.$status.'&include_publication_summary=true')
+                ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('publication_summary.published', 0)
+                ->assertJsonPath('public_offers.sale', 0);
+        }
+        $property->forceFill(['deal_status' => 'available', 'moderation_status' => 'approved'])->saveQuietly();
+        $this->assertTrue($moderation->isPublic($property));
+        $property->forceFill(['publication_status' => 'pending'])->saveQuietly();
+        $this->assertFalse($moderation->isPublic($property));
+    }
+
     public function test_publication_metadata_and_totals_explain_hidden_active_records_without_changing_them(): void
     {
         [$actor, $other, $published] = $this->consistencyFixture();
