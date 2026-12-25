@@ -18,6 +18,12 @@ final class DuplicateDecisionEngine
             }
             $ai = null;
         }
+        if ($ai && $ai['decision'] === 'different_property' && ($ai['source'] ?? null) === 'automatic_interiors'
+            && $ai['confidence'] >= .90 && count(array_unique($ai['contradictions'] ?? [])) >= 2
+            && ! $pair['identity'] && ! $pair['legacy'] && ! $photos['similar'] && empty($pair['shared_photos'])
+            && array_intersect($pair['conflicts'], ['floor', 'rooms', 'house', 'geo', 'total_area'])) {
+            return 'different';
+        }
         if ($pair['conflicts']) {
             if (! $pair['legacy'] && ! $photos['similar'] && array_intersect(['unit', 'section', 'block', 'residential_unit_id', 'residential_block_id', 'residential_section_id'], $pair['conflicts'])) {
                 return 'different';

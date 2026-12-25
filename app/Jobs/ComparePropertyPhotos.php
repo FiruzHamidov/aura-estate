@@ -3,8 +3,8 @@
 namespace App\Jobs;
 
 use App\Models\Property;
-use App\Services\PropertyDuplicate\DuplicateProgress;
 use App\Services\PropertyDuplicate\DuplicateDecisionEngine;
+use App\Services\PropertyDuplicate\DuplicateProgress;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
 use App\Services\PropertyDuplicate\PhotoComparisonService;
 use App\Services\PropertyDuplicate\PhotoFingerprintService;
@@ -26,6 +26,16 @@ final class ComparePropertyPhotos
             if ($ai) {
                 $decision = $this->engine->decide($pair, $photo, $ai);
             }
+        }
+        if ($decision === 'clarify' && ! $pair['identity'] && ! $pair['owner'] && ! $pair['legacy']
+            && ! $pair['shared_photos'] && ! $photo['similar'] && $pair['conflicts'] === ['floor']
+            && isset($pair['signals']['house'],$pair['signals']['total_floors'])
+            && $source->floor > 0 && $other->floor > 0 && max($source->floor, $other->floor) <= $source->total_floors
+            && ! empty($source->owner_phone) && ! empty($other->owner_phone)
+            && $ai && $ai['decision'] !== 'same_property' && ($ai['source'] ?? '') !== 'shared_interiors'
+            && (($ai['decision'] === 'different_property' && $ai['confidence'] >= .75)
+                || (abs($source->floor - $other->floor) >= 3 && empty($pair['signals']['description'])))) {
+            $decision = 'different';
         }
         // Never automatically point at a provisional or closed listing.
         if ($decision === 'duplicate' && ($other->publication_status !== 'published' || $other->requiresExplicitReopening() || ($other->deal_status ?? 'available') !== 'available' || $other->moderation_status === 'deposit')) {

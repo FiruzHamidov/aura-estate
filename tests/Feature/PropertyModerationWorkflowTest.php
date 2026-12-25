@@ -2844,6 +2844,61 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertTrue(app(PropertyModerationAccess::class)->canDecideCase($this->duplicateAdmin(),$review));
     }
 
+    public function test_regular_publication_does_not_activate_requested_promotion(): void
+    {
+        [$agent] = $this->users();
+        $this->enableAutomaticDuplicates();
+        $service = $this->moderation();
+        $p = Property::create($service->creationState($this->propertyPayload($agent),collect(),[],true));
+        $service->recordCreation($p,$agent,collect(),[],true);
+        $request = app(PropertyPromotionService::class)->request($p,$agent,'vip','Запрос продвижения',7,$p->fresh()->moderation_version);
+        $this->runCheck(1);
+        $this->assertSame('requested',$request->fresh()->status);
+        $this->assertSame('regular',$p->fresh()->listing_type);
+        $this->assertSame('published',$p->fresh()->publication_status);
+    }
+
+    public function test_verified_international_phone_and_oversized_price_change_are_independent(): void
+    {
+        [$agent] = $this->users();
+        $this->enableAutomaticDuplicates();
+        $service=$this->moderation();
+        $warnings=[['code'=>'suspicious_owner_phone']];
+        $p=Property::create($service->creationState($this->propertyPayload($agent,['owner_phone'=>'+14155552671']),collect(),$warnings));
+        $service->recordCreation($p,$agent,collect(),$warnings);
+        $this->runCheck(1);
+        $this->assertSame('published',$p->fresh()->publication_status);
+        $this->saveChanges($service,$p,$agent,['price'=>1000000]);
+        $this->runCheck(2);
+        $this->assertEquals(100000,$p->fresh()->price);
+        $this->assertTrue($p->moderationCases()->open()->where('type','price_increase')->exists());
+    }
+
+    public function test_recheck_preserves_human_hold_and_does_not_duplicate_pending_work(): void
+    {
+        [$agent]=$this->users();
+        $this->enableAutomaticDuplicates();
+        $p=$this->publishedProperty($agent);
+        $this->assertFalse($this->moderation()->recheckPending($p));
+        app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle(DB::table('property_duplicate_checks')->sole(),'failed',[]);
+        $this->assertTrue($this->moderation()->recheckPending($p));
+        $this->assertDatabaseCount('property_duplicate_checks',2);
+        $p->moderationCases()->open()->update(['escalated_at'=>now()]);
+        app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle(DB::table('property_duplicate_checks')->find(2),'failed',[]);
+        $this->assertFalse($this->moderation()->recheckPending($p));
+    }
+
+    public function test_declined_client_leaves_pending_queue_without_publication(): void
+    {
+        [$agent]=$this->users();
+        $p=Property::create($this->propertyPayload($agent,['publication_status'=>'pending','moderation_status'=>'denied','deal_status'=>'client_denied']));
+        $case=$p->moderationCases()->create(['type'=>'initial_review','status'=>'open','blocking'=>true,'submitted_by'=>$agent->id,'submitted_at'=>now(),'version'=>1]);
+        $this->assertTrue($this->moderation()->recheckPending($p));
+        $this->assertSame('archived',$p->fresh()->publication_status);
+        $this->assertSame('client_denied',$p->fresh()->deal_status);
+        $this->assertSame('withdrawn',$case->fresh()->status);
+    }
+
     public function test_ai_can_clear_an_area_correction_only_after_a_unique_result(): void
     {
         [$agent] = $this->users();

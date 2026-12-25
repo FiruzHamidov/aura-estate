@@ -72,10 +72,17 @@ final class ReviewAdditionalInteriors implements ShouldQueue
             }
             // One additional batch at most, on the same daily budget, outside the publication worker's timeout.
             $additional = static fn (Property $property) => collect($photos->forProperty($property))
-                ->whereIn('image_type', ['unknown', 'interior'])->unique('sha256')->skip(4)->values()->all();
+                ->where('is_common_image', false)->whereIn('image_type', ['unknown', 'interior'])->unique('sha256')->skip(4)->values()->all();
             $left = $additional($source);
             $right = $additional($other);
-            if (min(count($left), count($right)) >= 2) {
+            // One listing may have fewer views. Compare the new set against its original counterpart.
+            if (max(count($left), count($right)) >= 2) {
+                if (count($left) < 2) {
+                    $left = $photos->forProperty($source);
+                }
+                if (count($right) < 2) {
+                    $right = $photos->forProperty($other);
+                }
                 $calls = 0;
                 $next = $ai->review($source, $other, $left, $right, $calls, applyPublished: false);
                 if ($next && $next['source'] === 'automatic_interiors') {
