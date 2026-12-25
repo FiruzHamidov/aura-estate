@@ -119,13 +119,14 @@ final class DuplicateStatus
                     && in_array($evidence['ai']['source'] ?? null, ['redacted_interiors', 'automatic_interiors'], true)
                     ? array_intersect(['kitchen', 'bathroom', 'bedroom', 'living_room', 'hall', 'balcony'], $evidence['ai']['matched_rooms'] ?? [])
                     : [];
-                $matches[] = ['id' => $item->id, 'rooms' => array_values($rooms), 'photos' => $evidence['photos']['similar'] ?? 0,
+                $extra = $status === 'clarify' ? UnitClarification::fields($property, $case, $user, $item->id) : [];
+                $matches[] = $extra + ['id' => $item->id, 'rooms' => array_values($rooms), 'photos' => $evidence['photos']['similar'] ?? 0,
                     'same' => array_values(array_intersect(array_keys($evidence['signals'] ?? []), ['house','floor','rooms','total_area','total_floors','unit','geo'])),
                     'different' => array_values($evidence['conflicts'] ?? [])];
             }
         }
 
-        return ['stage' => $stage, 'matches' => $matches, 'advisory' => $status === 'clarify' && $case->status === 'approved', 'status' => $status, 'case_id' => $case->id, 'version' => $case->version,
+        return ['check_id' => $check?->id, 'stage' => $stage, 'matches' => $matches, 'advisory' => $status === 'clarify' && $case->status === 'approved', 'status' => $status, 'case_id' => $case->id, 'version' => $case->version,
             'published' => $property->publication_status === 'published',
             'automatic' => (bool) $check && ! $case->decided_by, 'signals' => array_values($signals),
             'original_id' => $visible ? $target->id : null,

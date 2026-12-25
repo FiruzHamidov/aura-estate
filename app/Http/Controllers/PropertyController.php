@@ -2680,6 +2680,27 @@ class PropertyController extends Controller
         return response()->json($this->withModerationWorkflow($fresh, $user));
     }
 
+    public function clarifyUnit(Request $request, Property $property)
+    {
+        abort_if(\App\Support\ClientPresentation::enabled(), 403);
+        $user = $this->crmAuthUser();
+        $data = $request->validate([
+            'version' => 'required|integer|min:1',
+            'check_id' => 'required|integer|min:1',
+            'candidate_id' => 'required|integer|min:1',
+            'kind' => 'required|in:same,unit,block,section,position,plan,layout,windows',
+            'current' => 'required_unless:kind,same|nullable|string|max:60',
+            'other' => 'nullable|string|max:60',
+        ]);
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($user, $property, $data) {
+            [$actor, $locked] = app(\App\Services\GroupAccess\GroupRecordWriteLock::class)->acquire($user, $property, null, null);
+            app(\App\Support\RopGroupAccess::class)->ensureVisible($actor, $locked);
+            abort_unless($this->moderationAccess->canEdit($actor, $locked) && $actor->hasPermission('properties.duplicates.view'), 403);
+            app(\App\Services\PropertyDuplicate\UnitClarification::class)->submit($locked, $actor, $data);
+            return response()->noContent();
+        }, 3);
+    }
+
     public function duplicateStatus(Property $property)
     {
         $user = $this->crmAuthUser();

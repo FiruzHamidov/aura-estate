@@ -10,6 +10,7 @@ final class RepeatSubmission
     /** Detect a resubmitted form, never infer a dwelling from shared developer images alone. */
     public static function matches(Property $new, Property $old, array $pair): bool
     {
+        if (UnitClarification::shell($new) || UnitClarification::shell($old)) return false;
         $ai = $pair['ai'] ?? [];
         if (($ai['source'] ?? '') !== 'anonymous_statistics' || ($ai['decision'] ?? '') !== 'same_property'
             || ($ai['confidence'] ?? 0) < .97 || ! empty($ai['contradictions']) || ! empty($pair['conflicts'])

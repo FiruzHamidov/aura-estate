@@ -2546,6 +2546,63 @@ class PropertyModerationWorkflowTest extends TestCase
         }
     }
 
+    public function test_shell_shared_interiors_require_private_versioned_agent_clarification(): void
+    {
+        [$agent, $rop] = $this->users();
+        $data = ['repair_type_id'=>7, 'address'=>'Рудаки 10', 'rooms'=>2, 'floor'=>5, 'total_area'=>60];
+        $original = $this->publishedProperty($agent, $data);
+        $this->enableAutomaticDuplicates();
+        (require database_path('migrations/2026_12_25_080000_create_property_unit_answers.php'))->up();
+        $source = $this->publishedProperty($agent, $data);
+        $pair = ['id'=>$original->id, 'decision'=>'duplicate', 'signals'=>[], 'score'=>95,
+            'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original)];
+        $finish = app(\App\Jobs\FinalizePropertyDuplicateCheck::class);
+        $finish->handle(DB::table('property_duplicate_checks')->sole(), 'duplicate', [$pair]);
+        $this->assertSame('pending', $source->fresh()->publication_status);
+        $url = "/api/properties/{$source->id}";
+        $check = $this->actingAs($agent)->getJson("$url/duplicate-status")->assertOk()
+            ->assertJsonPath('duplicate_check.matches.0.can_clarify', true)->json('duplicate_check');
+        $post = ['check_id'=>$check['check_id'], 'version'=>$check['version'], 'candidate_id'=>$original->id,
+            'kind'=>'position','current'=>'справа от лифта','other'=>'слева'];
+        $this->actingAs($rop)->postJson("$url/unit-clarification", $post)->assertStatus(409);
+        $this->actingAs($agent)->postJson("$url/unit-clarification", ['candidate_id'=>999]+$post)->assertStatus(409);
+        $this->postJson("$url/unit-clarification", $post)->assertNoContent();
+        $this->postJson("$url/unit-clarification", $post)->assertStatus(409);
+        $this->assertStringNotContainsString($post['current'], DB::table('property_unit_answers')->sole()->answer);
+        $finish->handle(DB::table('property_duplicate_checks')->latest('id')->first(), 'duplicate', [$pair]);
+        $this->getJson("$url/duplicate-status")->assertJsonPath('duplicate_check.matches.0.answer.current', $post['current']);
+        $this->assertSame('pending', $source->fresh()->publication_status);
+        $this->assertSame('published', $original->fresh()->publication_status);
+    }
+
+    public function test_unit_confirmation_keeps_original_and_requires_admin_while_verified_numbers_allow_recheck(): void
+    {
+        [$agent] = $this->users();
+        $data = ['repair_type_id'=>7,'rooms'=>2,'floor'=>5,'total_area'=>60];
+        $original = $this->publishedProperty($agent, $data+['address'=>'Рудаки 10 кв 21']);
+        $this->enableAutomaticDuplicates();
+        (require database_path('migrations/2026_12_25_080000_create_property_unit_answers.php'))->up();
+        $finish = app(\App\Jobs\FinalizePropertyDuplicateCheck::class);
+        foreach (['same','unit'] as $kind) {
+            $source = $this->publishedProperty($agent, $data+['address'=>'Рудаки 10 кв 22']);
+            $pair = ['id'=>$original->id, 'decision'=>'clarify','conflicts'=>['unit'], 'signals'=>[], 'score'=>95,
+                'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original)];
+            $finish->handle(DB::table('property_duplicate_checks')->latest('id')->first(), 'clarify', [$pair]);
+            $url = "/api/properties/{$source->id}";
+            $check = $this->actingAs($agent)->getJson("$url/duplicate-status")->json('duplicate_check');
+            $this->postJson("$url/unit-clarification", ['check_id'=>$check['check_id'], 'version'=>$check['version'],
+                'candidate_id'=>$original->id, 'kind'=>$kind,'current'=>'22','other'=>'21'])->assertNoContent();
+            $this->assertSame('pending', $source->fresh()->publication_status);
+            if ($kind === 'same') {
+                $this->assertNotNull($source->moderationCases()->open()->sole()->escalated_at);
+            } else {
+                $finish->handle(DB::table('property_duplicate_checks')->latest('id')->first(), 'clarify', [$pair]);
+                $this->assertSame('published', $source->fresh()->publication_status);
+            }
+            $this->assertSame('published', $original->fresh()->publication_status);
+        }
+    }
+
     public function test_repeat_submission_requires_the_same_author_contact_terms_and_recent_matching_files(): void
     {
         [$agent] = $this->users();
@@ -2570,6 +2627,9 @@ class PropertyModerationWorkflowTest extends TestCase
             'signals'=>['phone'=>20,'geo'=>5,'owner'=>25],'physical'=>true];
         $rule=\App\Services\PropertyDuplicate\RepeatSubmission::class;
         $this->assertTrue($rule::matches($copy,$original,$pair));
+        $copy->repair_type_id=7;
+        $this->assertFalse($rule::matches($copy,$original,$pair));
+        $copy->repair_type_id=null;
         $this->assertFalse($rule::matches($copy,$original,['conflicts'=>['unit']]+$pair));
         $copy->price++;
         $this->assertFalse($rule::matches($copy,$original,$pair));
