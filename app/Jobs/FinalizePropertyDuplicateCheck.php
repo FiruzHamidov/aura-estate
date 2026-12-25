@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\UnitClarification;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicateProgress;
 use App\Services\PropertyDuplicate\DuplicatePublicationGuard;
@@ -58,6 +59,28 @@ final class FinalizePropertyDuplicateCheck
                         }
 
                         return;
+                    }
+                }
+                if (!$stagedPrice && $decision !== 'failed') {
+                    $changed = false;
+                    foreach ($pairs as $i => $pair) {
+                        $other = $properties->get($pair['id']);
+                        if (!UnitClarification::shell($source) && !UnitClarification::shell($other)) continue;
+                        $verdict = UnitClarification::review($source, $other, $case->id, $pair);
+                        if ($verdict !== $pair['decision']) {
+                            $pairs[$i]['decision'] = $verdict;
+                            $changed = true;
+                        }
+                    }
+                    if ($changed) {
+                        $decision = match (true) {
+                            in_array('duplicate', array_column($pairs, 'decision'), true) => 'duplicate',
+                            count($pairs) >= 12 || in_array('clarify', array_column($pairs, 'decision'), true) => 'clarify',
+                            default => 'unique',
+                        };
+                    }
+                    if ($decision === 'unique' && UnitClarification::missingPair($case->id, $pairs)) {
+                        $decision = 'clarify';
                     }
                 }
                 if (! $stagedPrice && $decision === 'clarify' && count($pairs) === 1 && ! $case->escalated_at

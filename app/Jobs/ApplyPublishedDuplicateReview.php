@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\UnitClarification;
 use App\Services\PropertyDuplicate\PriorDuplicateDecisions;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicateDecisionEngine;
@@ -51,7 +52,7 @@ final class ApplyPublishedDuplicateReview implements ShouldQueue
             }
 
             [$original, $copy] = $properties->all();
-            if (! $original->created_at || ! $copy->created_at || $original->created_at->gt($copy->created_at)) {
+            if (UnitClarification::shell($original) || UnitClarification::shell($copy) || ! $original->created_at || ! $copy->created_at || $original->created_at->gt($copy->created_at)) {
                 return;
             }
             $remaining = $photoIds;
