@@ -10,6 +10,18 @@ use PHPUnit\Framework\TestCase;
 
 final class DuplicateDecisionEngineTest extends TestCase
 {
+    public function test_photo_labels_filter_shared_areas_without_upgrading_unknown_images(): void
+    {
+        $classifier = \App\Services\PropertyDuplicate\PhotoCategories::class;
+        $sets = [[['id'=>1],['id'=>2]],[['id'=>3],['id'=>4]]];
+        $result = ['types_a'=>['lift','kitchen'],'types_b'=>['stairs','kitchen'],'private_a'=>[1,2],'private_b'=>[1,2]];
+        $this->assertTrue($classifier::apply($result,$sets));
+        $this->assertSame([2],$result['private_a']);
+        $this->assertSame(['common_matches'=>1,'private_matches'=>1],$classifier::summarize([
+            'ai'=>$result,'photos'=>['matches'=>[[1,3,0],[2,4,0],[5,6,0]]]]));
+        $this->assertFalse($classifier::apply($result,$sets));
+    }
+
     private function pair(string $a, string $b): array
     {
         $data = ['type_id' => 2, 'location_id' => 1, 'floor' => 8, 'total_area' => 78, 'total_floors' => 15, 'rooms' => 3];

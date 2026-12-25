@@ -63,16 +63,33 @@ final class FinalizePropertyDuplicateCheck
                 }
                 if (!$stagedPrice && $decision !== 'failed') {
                     $changed = false;
+                    $prior = [];
+                    if (collect($pairs)->contains(fn ($pair) => ($pair['photos']['exact'] ?? 0) >= 6)) {
+                        $evidence = DB::table('property_duplicate_checks')->where('moderation_case_id', $case->id)
+                            ->where('id', '<', $row->id)->where('status', 'completed')->where('input_hash', $row->input_hash)
+                            ->latest('id')->value('evidence');
+                        $prior = collect(json_decode($evidence ?? '[]', true))->keyBy('id')->all();
+                    }
                     foreach ($pairs as $i => $pair) {
                         $other = $properties->get($pair['id']);
-                        if (!UnitClarification::shell($source) && !UnitClarification::shell($other)) continue;
-                        $verdict = UnitClarification::review($source, $other, $case->id, $pair);
+                        if (isset($pair['photos'])) {
+                            $pairs[$i]['photos'] = array_replace($pair['photos'], \App\Services\PropertyDuplicate\PhotoCategories::summarize($pair));
+                        }
+                        $previous = $prior[$pair['id']] ?? [];
+                        if (\App\Services\PropertyDuplicate\DuplicateDecisionEngine::probable($pair)
+                            || (($pair['photos']['exact'] ?? 0) >= 6 && ($previous['input_hash'] ?? null) === $pair['input_hash']
+                                && (!empty($previous['probable_duplicate']) || \App\Services\PropertyDuplicate\DuplicateDecisionEngine::probable($previous)))) {
+                            $pairs[$i]['probable_duplicate'] = true;
+                        }
+                        $verdict = UnitClarification::review($source, $other, $case->id, $pairs[$i]);
                         if ($verdict !== $pair['decision']) {
                             $pairs[$i]['decision'] = $verdict;
                             $changed = true;
                         }
                     }
-                    if ($changed) {
+                    if (collect($pairs)->contains('probable_duplicate', true)) {
+                        $decision = 'clarify';
+                    } elseif ($changed) {
                         $decision = match (true) {
                             in_array('duplicate', array_column($pairs, 'decision'), true) => 'duplicate',
                             count($pairs) >= 12 || in_array('clarify', array_column($pairs, 'decision'), true) => 'clarify',
@@ -84,7 +101,8 @@ final class FinalizePropertyDuplicateCheck
                     }
                 }
                 if (! $stagedPrice && $decision === 'clarify' && count($pairs) === 1 && ! $case->escalated_at
-                    && $pairs[0]['decision'] === 'clarify'
+                    && $pairs[0]['decision'] === 'clarify' && empty($pairs[0]['probable_duplicate'])
+                    && !UnitClarification::missingPair($case->id, [])
                     && \App\Services\PropertyDuplicate\RepeatSubmission::matches($source, $properties->get($pairs[0]['id']), $pairs[0])
                     && Property::publicSearchable()->whereKey($pairs[0]['id'])->exists()
                     && ! $source->moderationCases()->whereKeyNot($case->id)->exists()
@@ -92,7 +110,8 @@ final class FinalizePropertyDuplicateCheck
                     $pairs[0]['repeat_submission'] = true;
                     $pairs[0]['decision'] = $decision = 'duplicate';
                 }
-                if (! $secondPass && $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors')) {
+                if (! $secondPass && $decision === 'clarify' && collect($pairs)->contains(fn ($entry) => ($entry['ai']['source'] ?? '') === 'automatic_interiors'
+                    || (($entry['ai']['source'] ?? '') === 'anonymous_statistics' && ($entry['ai']['decision'] ?? '') === 'uncertain'))) {
                     DB::table('property_duplicate_checks')->where('id', $row->id)->update([
                         'status' => 'processing', 'decision' => 'clarify', 'updated_at' => now(),
                         'evidence' => json_encode($pairs, JSON_THROW_ON_ERROR),

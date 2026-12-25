@@ -87,6 +87,17 @@ final class ApplyPublishedDuplicateReview implements ShouldQueue
             $pair += ['id' => $original->id, 'input_hash' => $this->inputs[$original->id], 'decision' => 'duplicate',
                 'photos' => app(PhotoComparisonService::class)->compare($sets[$copy->id], $sets[$original->id]),
                 'ai' => $ai, 'ai_review_id' => $this->reviewId];
+            // A repeated complete photo set needs human attribution, even on late confirmation.
+            $pair['photos']['exact'] = max($pair['photos']['exact'], count(array_unique(array_intersect(
+                $copy->photos()->join('property_photo_fingerprints as f','f.property_photo_id','=','property_photos.id')->reorder()->pluck('f.sha256')->all(),
+                $original->photos()->join('property_photo_fingerprints as f','f.property_photo_id','=','property_photos.id')->reorder()->pluck('f.sha256')->all()
+            ))));
+            $decision = 'duplicate';
+            if ($engine::probable($pair)) {
+                $pair['probable_duplicate'] = true;
+                $pair['decision'] = $decision = 'clarify';
+                $copy->forceFill(['publication_status'=>'pending','moderation_status'=>'pending']);
+            }
             $case = PropertyModerationCase::create([
                 'property_id' => $copy->id, 'type' => 'duplicate_review', 'status' => 'open', 'blocking' => true,
                 'submitted_at' => now(), 'baseline_snapshot' => $copy->approved_content_snapshot,
@@ -95,10 +106,10 @@ final class ApplyPublishedDuplicateReview implements ShouldQueue
             $check = DB::table('property_duplicate_checks')->insertGetId([
                 'property_id' => $copy->id, 'mode' => 'enforce', 'moderation_case_id' => $case->id,
                 'input_hash' => $this->inputs[$copy->id], 'algorithm_version' => config('property-duplicates.version'),
-                'status' => 'completed', 'decision' => 'duplicate', 'confidence' => $ai['confidence'],
+                'status' => 'completed', 'decision' => $decision, 'confidence' => $ai['confidence'],
                 'evidence' => json_encode([$pair], JSON_THROW_ON_ERROR), 'completed_at' => now(), 'created_at' => now(), 'updated_at' => now(),
             ]);
-            $moderation->finishAutomaticReview($copy, $case, 'duplicate', [$pair], $check);
+            $moderation->finishAutomaticReview($copy, $case, $decision, [$pair], $check);
         }, 3);
     }
 }

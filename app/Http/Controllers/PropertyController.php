@@ -2688,7 +2688,7 @@ class PropertyController extends Controller
             'version' => 'required|integer|min:1',
             'check_id' => 'required|integer|min:1',
             'candidate_id' => 'required|integer|min:1',
-            'kind' => 'required|in:same,unit,block,section,position,plan,layout,windows',
+            'kind' => 'required|in:same,unit,block,section,position,plan,layout,windows,premises,portfolio,common,mistake,address,floor,area',
             'current' => 'required_unless:kind,same|nullable|string|max:60',
             'other' => 'nullable|string|max:60',
         ]);

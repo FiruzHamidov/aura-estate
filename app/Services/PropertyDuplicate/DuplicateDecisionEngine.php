@@ -2,8 +2,36 @@
 
 namespace App\Services\PropertyDuplicate;
 
+use App\Models\Property;
+
 final class DuplicateDecisionEngine
 {
+    public function separateFloors(Property $source, Property $other, array $pair, array $photo, ?array $ai, string $decision): string
+    {
+        if ($decision === 'clarify' && ! $pair['identity'] && ! $pair['owner'] && ! $pair['legacy']
+            && ! $pair['shared_photos'] && ! $photo['similar'] && $pair['conflicts'] === ['floor']
+            && isset($pair['signals']['house'],$pair['signals']['total_floors'])
+            && $source->floor > 0 && $other->floor > 0 && max($source->floor, $other->floor) <= $source->total_floors
+            && ! empty($source->owner_phone) && ! empty($other->owner_phone)
+            && $ai && $ai['decision'] !== 'same_property' && ($ai['source'] ?? '') !== 'shared_interiors'
+            && (($ai['decision'] === 'different_property' && $ai['confidence'] >= .75)
+                || (abs($source->floor - $other->floor) >= 3 && empty($pair['signals']['description'])))) {
+            $decision = 'different';
+        }
+        return $decision;
+    }
+
+    public static function probable(array $pair): bool
+    {
+        foreach ([$pair['ai'] ?? [], $pair['first_ai'] ?? []] as $ai) {
+            if (($pair['photos']['exact'] ?? 0) >= 6 && ($ai['decision'] ?? null) === 'same_property'
+                && in_array($ai['source'] ?? '', ['automatic_interiors', 'redacted_interiors'], true)
+                && ($ai['confidence'] ?? 0) >= .95 && empty($ai['contradictions'])
+                && count(array_unique($ai['matched_rooms'] ?? [])) >= 2) return true;
+        }
+        return false;
+    }
+
     public function decide(array $pair, array $photos, ?array $ai = null): string
     {
         if (($ai['source'] ?? null) === 'shared_interiors') {

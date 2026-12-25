@@ -2575,6 +2575,36 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->assertSame('published', $original->fresh()->publication_status);
     }
 
+    public function test_commercial_shared_interiors_require_private_versioned_agent_clarification(): void
+    {
+        [$agent, $rop] = $this->users();
+        $data = ['type_id'=>5,'repair_type_id'=>8, 'address'=>'Рудаки 10', 'rooms'=>2, 'floor'=>5, 'total_area'=>60];
+        $original = $this->publishedProperty($agent, $data);
+        $this->enableAutomaticDuplicates();
+        (require database_path('migrations/2026_12_25_080000_create_property_unit_answers.php'))->up();
+        $source = $this->publishedProperty($agent, $data);
+        $pair = ['id'=>$original->id, 'decision'=>'clarify', 'signals'=>[], 'score'=>95,
+            'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original)];
+        $finish = app(\App\Jobs\FinalizePropertyDuplicateCheck::class);
+        $finish->handle(DB::table('property_duplicate_checks')->sole(), 'clarify', [$pair]);
+        $this->assertSame('pending', $source->fresh()->publication_status);
+        $url = "/api/properties/{$source->id}";
+        $check = $this->actingAs($agent)->getJson("$url/duplicate-status")->assertOk()
+            ->assertJsonPath('duplicate_check.matches.0.can_clarify', true)->json('duplicate_check');
+        $post = ['check_id'=>$check['check_id'], 'version'=>$check['version'], 'candidate_id'=>$original->id,
+            'kind'=>'common','current'=>'справа от лифта','other'=>'слева'];
+        $this->actingAs($rop)->postJson("$url/unit-clarification", $post)->assertStatus(409);
+        $this->actingAs($agent)->postJson("$url/unit-clarification", ['candidate_id'=>999]+$post)->assertStatus(409);
+        $this->postJson("$url/unit-clarification", $post)->assertNoContent();
+        $this->postJson("$url/unit-clarification", $post)->assertStatus(409);
+        $this->assertStringNotContainsString($post['current'], DB::table('property_unit_answers')->sole()->answer);
+        $pair['decision'] = 'duplicate';
+        $finish->handle(DB::table('property_duplicate_checks')->latest('id')->first(), 'duplicate', [$pair]);
+        $this->getJson("$url/duplicate-status")->assertJsonPath('duplicate_check.matches.0.answer.current', $post['current']);
+        $this->assertSame('pending', $source->fresh()->publication_status);
+        $this->assertSame('published', $original->fresh()->publication_status);
+    }
+
     public function test_unit_confirmation_keeps_original_and_requires_admin_while_verified_numbers_allow_recheck(): void
     {
         [$agent] = $this->users();
@@ -2601,6 +2631,57 @@ class PropertyModerationWorkflowTest extends TestCase
             }
             $this->assertSame('published', $original->fresh()->publication_status);
         }
+    }
+
+    public function test_second_batch_floor_rule_preserves_contact_and_photo_guards(): void
+    {
+        [$agent] = $this->users();
+        $p = $this->publishedProperty($agent, ['floor'=>19,'total_floors'=>21,'owner_phone'=>'900111222']);
+        $other = $this->publishedProperty($agent, ['floor'=>18,'total_floors'=>21,'owner_phone'=>'900333444']);
+        $engine = app(\App\Services\PropertyDuplicate\DuplicateDecisionEngine::class);
+        $pair = ['identity'=>false,'owner'=>false,'legacy'=>false,'shared_photos'=>false,'conflicts'=>['floor'],
+            'signals'=>['house'=>20,'total_floors'=>5]];
+        $ai = ['decision'=>'different_property','confidence'=>.77,'source'=>'automatic_interiors','contradictions'=>['windows','ceiling']];
+        $this->assertSame('different',$engine->separateFloors($p,$other,$pair,['similar'=>0],$ai,'clarify'));
+        $this->assertSame('clarify',$engine->separateFloors($p,$other,$pair,['similar'=>1],$ai,'clarify'));
+        $this->assertSame('clarify',$engine->separateFloors($p,$other,['owner'=>true]+$pair,['similar'=>0],$ai,'clarify'));
+        $this->assertSame('clarify',$engine->separateFloors($p,$other,$pair,['similar'=>0],['confidence'=>.74]+$ai,'clarify'));
+    }
+
+    public function test_high_confidence_reused_interiors_stay_pending_without_archiving_or_agent_override(): void
+    {
+        [$agent] = $this->users();
+        $original = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        (require database_path('migrations/2026_12_25_080000_create_property_unit_answers.php'))->up();
+        $source = $this->publishedProperty($agent);
+        $pair = ['id'=>$original->id, 'decision'=>'duplicate', 'signals'=>[], 'score'=>95, 'photos'=>['exact'=>10,'similar'=>10],
+            'ai'=>['decision'=>'same_property','source'=>'automatic_interiors','confidence'=>.99,'matched_rooms'=>['kitchen','bedroom']],
+            'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original)];
+        app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle(DB::table('property_duplicate_checks')->sole(), 'duplicate', [$pair], true);
+        $this->assertSame('pending', $source->fresh()->publication_status);
+        $this->assertNull($source->fresh()->duplicate_of_property_id);
+        $this->actingAs($agent)->getJson("/api/properties/{$source->id}/duplicate-status")
+            ->assertJsonPath('duplicate_check.matches.0.probable_duplicate',true)
+            ->assertJsonPath('duplicate_check.matches.0.can_clarify',false);
+    }
+
+    public function test_listing_change_cache_uses_facts_instead_of_job_id(): void
+    {
+        [$agent] = $this->users();
+        $p = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        config(['property-duplicates.ai.enabled'=>true,'services.openai.base_url'=>'https://relay.invalid','services.openai.relay_shared_key'=>'fake']);
+        $http = \Illuminate\Support\Facades\Http::class;
+        $answer = ['decision'=>'approve','confidence'=>0.99,'reason'=>'consistent'];
+        $http::fake(['relay.invalid/*'=>$http::response(['status'=>'completed','output'=>[['content'=>[['type'=>'output_text','text'=>json_encode($answer)]]]]])]);
+        $ai = app(\App\Services\PropertyDuplicate\PropertyDuplicateAIService::class);
+        $a = $ai->reviewChanges($p,['after'=>['floor'=>1]],false,1);
+        $this->assertNotNull($a);
+        $this->assertEquals($a,$ai->reviewChanges($p,['after'=>['floor'=>1]],false,2));
+        $http::assertSentCount(1);
+        $ai->reviewChanges($p,['after'=>['floor'=>2]],false,3);
+        $http::assertSentCount(2);
     }
 
     public function test_repeat_submission_requires_the_same_author_contact_terms_and_recent_matching_files(): void

@@ -120,6 +120,13 @@ final class DuplicateStatus
                     ? array_intersect(['kitchen', 'bathroom', 'bedroom', 'living_room', 'hall', 'balcony'], $evidence['ai']['matched_rooms'] ?? [])
                     : [];
                 $extra = $status === 'clarify' ? UnitClarification::fields($property, $case, $user, $item->id) : [];
+                if (!empty($evidence['probable_duplicate'])) {
+                    $extra['probable_duplicate'] = true;
+                    $extra['can_clarify'] = false;
+                }
+                $extra['exact_photos'] = $evidence['photos']['exact'] ?? 0;
+                $extra['common_matches'] = $evidence['photos']['common_matches'] ?? 0;
+                $extra['private_matches'] = $evidence['photos']['private_matches'] ?? 0;
                 $matches[] = $extra + ['id' => $item->id, 'rooms' => array_values($rooms), 'photos' => $evidence['photos']['similar'] ?? 0,
                     'same' => array_values(array_intersect(array_keys($evidence['signals'] ?? []), ['house','floor','rooms','total_area','total_floors','unit','geo'])),
                     'different' => array_values($evidence['conflicts'] ?? [])];

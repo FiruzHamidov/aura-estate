@@ -20,7 +20,7 @@ final class UnitClarification
 
     public static function fields(Property $p, PropertyModerationCase $case, User $user, int $target): array
     {
-        if (!self::shell($p) || !$case->blocking || $case->status !== 'open' || $p->publication_status !== 'pending'
+        if (!$case->blocking || $case->status !== 'open' || $p->publication_status !== 'pending'
             || !Schema::hasTable('property_unit_answers')) return [];
 
         $access = app(PropertyModerationAccess::class);
@@ -89,8 +89,10 @@ final class UnitClarification
     /** Shared layouts and developer photos cannot identify an unfinished unit. */
     public static function review(Property $source, Property $target, int $case, array $pair): string
     {
-        $decision = $pair['decision'] === 'duplicate' ? 'clarify' : $pair['decision'];
-        if (!self::shell($source) || !Schema::hasTable('property_unit_answers')) return $decision;
+        if (!empty($pair['probable_duplicate']) || DuplicateDecisionEngine::probable($pair)) return 'clarify';
+        $shell = self::shell($source) || self::shell($target);
+        $decision = $shell && $pair['decision'] === 'duplicate' ? 'clarify' : $pair['decision'];
+        if (!Schema::hasTable('property_unit_answers')) return $decision;
         $answer = self::answer($case, $target->id);
         if (!$answer) return $decision;
         $previous = DB::table('property_unit_answers as a')
@@ -100,6 +102,9 @@ final class UnitClarification
         if ($previous->input_hash !== DuplicatePublicationGuard::input($source)
             || ($old['input_hash'] ?? null) !== $pair['input_hash']) return 'clarify';
         $key = $answer['kind'];
+        if ($decision === 'different' && !in_array($key, ['same','mistake'], true)
+            && ($pair['ai']['decision'] ?? '') !== 'same_property'
+            && ($pair['first_ai']['decision'] ?? '') !== 'same_property') return 'different';
         if (!in_array($key, ['block','section','unit'], true) || !empty($pair['legacy'])
             || ($pair['ai']['decision'] ?? '') === 'same_property'
             || !empty($pair['signals']['unit']) || !empty($pair['signals']['residential_unit_id'])) return 'clarify';
