@@ -76,6 +76,9 @@ final class PropertyPublicationVisibility
             $isPublic = $publicIds->has($property->id);
             $reasons = [];
             if (! $isPublic) {
+                if ($property->deal_status === 'deposit' || $property->moderation_status === 'deposit') {
+                    $reasons[] = 'deal_deposit';
+                }
                 if (in_array($property->deal_status, ['sold', 'sold_by_owner', 'rented', 'client_denied'], true)) {
                     $reasons[] = 'deal_'.$property->deal_status;
                 }
