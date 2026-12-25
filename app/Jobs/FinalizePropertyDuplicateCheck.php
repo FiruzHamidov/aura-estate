@@ -60,6 +60,15 @@ final class FinalizePropertyDuplicateCheck
                         return;
                     }
                 }
+                if (! $stagedPrice && $decision === 'clarify' && count($pairs) === 1 && ! $case->escalated_at
+                    && $pairs[0]['decision'] === 'clarify'
+                    && \App\Services\PropertyDuplicate\RepeatSubmission::matches($source, $properties->get($pairs[0]['id']), $pairs[0])
+                    && Property::publicSearchable()->whereKey($pairs[0]['id'])->exists()
+                    && ! $source->moderationCases()->whereKeyNot($case->id)->exists()
+                    && ! $case->duplicateCandidates()->whereNotNull('decided_by')->exists()) {
+                    $pairs[0]['repeat_submission'] = true;
+                    $pairs[0]['decision'] = $decision = 'duplicate';
+                }
                 if (! $secondPass && $decision === 'clarify' && collect($pairs)->contains('ai.source', 'automatic_interiors')) {
                     DB::table('property_duplicate_checks')->where('id', $row->id)->update([
                         'status' => 'processing', 'decision' => 'clarify', 'updated_at' => now(),
