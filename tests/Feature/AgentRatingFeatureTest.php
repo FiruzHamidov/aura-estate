@@ -9,6 +9,7 @@ use App\Services\Kpi\ResultFactService;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 
@@ -552,6 +553,10 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         self::assertSame('Доход компании', $metrics['revenue']['label']);
         self::assertSame(1, $metrics['deals']['value']);
         self::assertSame(1, $metrics['objects']['value']);
+        self::assertSame([['property_id' => $p->id, 'date' => '2026-11-04']], $metrics['objects']['events']);
+        foreach (['objects', 'shows', 'contracts', 'deposits', 'active_deposits'] as $key) {
+            self::assertCount($metrics[$key]['value'] ?? 0, $metrics[$key]['events']);
+        }
         foreach ($metrics as $metric) {
             if ($metric['status'] !== 'unavailable') {
                 self::assertSame($metric['value'], array_sum(array_column($metric['series'], 'value')));
@@ -560,6 +565,42 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         Sanctum::actingAs($helper);
         $personal = $this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->assertJsonPath('scope', 'own');
         self::assertSame(5000, collect($personal->json('metrics'))->firstWhere('key', 'revenue')['value']);
+    }
+
+    public function test_dashboard_event_details_follow_agent_scope_and_keep_repeated_shows(): void
+    {
+        Schema::table('properties', function ($table) {
+            $table->integer('deposit_user_id')->nullable();
+            $table->integer('contract_type_id')->nullable();
+            $table->timestamp('deposit_received_at')->nullable();
+            $table->timestamp('contract_signed_at')->nullable();
+        });
+        Schema::create('bookings', function ($table) {
+            $table->id();
+            $table->integer('property_id');
+            $table->integer('agent_id');
+            $table->integer('co_agent_id')->nullable();
+            $table->string('status');
+            $table->timestamp('start_time');
+        });
+        $day = '2026-11-04 12:00:00';
+        $ids = [];
+        foreach ([$this->agent, $this->user('agent', 2)] as $agent) {
+            $id = $this->property(['agent_id' => $agent->id, 'moderation_status' => 'deposit'])->id;
+            $ids[] = $id;
+            DB::table('properties')->where('id', $id)->update(['created_at' => $day, 'deposit_user_id' => $agent->id,
+                'deposit_received_at' => $day, 'contract_type_id' => 2, 'contract_signed_at' => $day]);
+            foreach (['completed', 'completed', 'cancelled'] as $status) {
+                DB::table('bookings')->insert(['agent_id' => $agent->id, 'property_id' => $id,
+                    'status' => $status, 'start_time' => $day]);
+            }
+        }
+        Sanctum::actingAs($this->agent);
+        $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
+        $event = ['property_id' => $ids[0], 'date' => '2026-11-04'];
+        foreach (['objects', 'contracts', 'deposits', 'active_deposits', 'shows'] as $key) {
+            self::assertSame($key === 'shows' ? [$event, $event] : [$event], $metrics[$key]['events'], $key);
+        }
     }
 
     public function test_dashboard_filters_by_visible_branch_and_group_without_double_counting(): void

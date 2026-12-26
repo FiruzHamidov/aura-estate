@@ -86,10 +86,16 @@ final class AgentDashboard
         foreach ($definitions as $key => $definition) {
             $metrics[$key] = $definition + ['key' => $key, 'value' => 0, 'status' => 'complete', 'comparison' => null, 'series' => array_fill_keys($days, 0)];
         }
-        $add = function (string $metric, string $date, int $value = 1) use (&$metrics) {
+        foreach (['objects', 'contracts', 'deposits', 'active_deposits', 'shows'] as $key) {
+            $metrics[$key]['events'] = [];
+        }
+        $add = function (string $metric, string $date, int $value = 1, ?int $propertyId = null) use (&$metrics) {
             if (array_key_exists($date, $metrics[$metric]['series'])) {
                 $metrics[$metric]['series'][$date] += $value;
                 $metrics[$metric]['value'] += $value;
+                if (isset($metrics[$metric]['events'])) {
+                    $metrics[$metric]['events'][] = ['property_id' => $propertyId, 'date' => $date];
+                }
             }
         };
         $advertising = app(AdvertisingIncome::class)->entries(
@@ -168,15 +174,15 @@ final class AgentDashboard
         }
         \App\Support\BranchVisibility::records($properties, 'properties');
         if (Schema::hasColumn('properties', 'created_at')) {
-            foreach ((clone $properties)->where('created_at', '>=', $fromStorage)->where('created_at', '<', $toStorage)->pluck('created_at') as $date) {
-                $add('objects', $dateOf($date));
+            foreach ((clone $properties)->where('created_at', '>=', $fromStorage)->where('created_at', '<', $toStorage)->get(['id', 'created_at']) as $row) {
+                $add('objects', $dateOf($row->created_at), propertyId: $row->id);
             }
         } else {
             $metrics['objects']['status'] = 'unavailable';
         }
         if (Schema::hasColumn('properties', 'contract_signed_at')) {
-            foreach ((clone $properties)->where('contract_type_id', 2)->where('contract_signed_at', '>=', $fromStorage)->where('contract_signed_at', '<', $toStorage)->pluck('contract_signed_at') as $date) {
-                $add('contracts', $dateOf($date));
+            foreach ((clone $properties)->where('contract_type_id', 2)->where('contract_signed_at', '>=', $fromStorage)->where('contract_signed_at', '<', $toStorage)->get(['id', 'contract_signed_at']) as $row) {
+                $add('contracts', $dateOf($row->contract_signed_at), propertyId: $row->id);
             }
             if ((clone $properties)->where('contract_type_id', 2)->whereNull('contract_signed_at')->exists()) {
                 $metrics['contracts']['status'] = 'partial';
@@ -193,8 +199,8 @@ final class AgentDashboard
                 $records = $records->filter(fn ($record) => $staff->has($record['recipient']));
             }
             foreach ($records as $record) {
-                $add('deposits', $record['date']);
-                if ($record['status'] === 'deposit') $add('active_deposits', $record['date']);
+                $add('deposits', $record['date'], propertyId: $record['id']);
+                if ($record['status'] === 'deposit') $add('active_deposits', $record['date'], propertyId: $record['id']);
             }
             $legacy = $records->where('legacy', true)->count();
             $missing = $records->where('recipient', 0)->count();
@@ -236,8 +242,8 @@ final class AgentDashboard
                 $bookings->whereIn('property_id', DB::table('properties')->where('offer_type', $kind === 'rental' ? 'rent' : 'sale')->select('id'));
             }
             \App\Support\BranchVisibility::records($bookings, 'bookings');
-            foreach ($bookings->pluck('start_time') as $date) {
-                $add('shows', $dateOf($date));
+            foreach ($bookings->get(['property_id', 'start_time']) as $booking) {
+                $add('shows', $dateOf($booking->start_time), propertyId: $booking->property_id);
             }
         } else {
             $metrics['shows']['status'] = 'unavailable';
