@@ -120,6 +120,42 @@ class KpiConsistencyFeatureTest extends TestCase
         (require database_path('migrations/2026_11_26_120000_add_sale_credits_to_kpi_result_facts.php'))->up();
     }
 
+    public function test_only_confirmed_retention_enters_company_income_on_confirmation_day(): void
+    {
+        [$admin, $agent, $branch, $group] = $this->fixture();
+        $this->employeeIncomeProperties();
+        Schema::table('branches', fn (Blueprint $t) => $t->boolean('is_hidden')->default(false));
+        Schema::table('roles', fn (Blueprint $t) => $t->json('permissions')->nullable());
+        Schema::table('properties', function (Blueprint $t) {
+            $t->string('deal_status')->nullable();
+            $t->unsignedBigInteger('buyer_client_id')->nullable();
+            $t->string('buyer_phone')->nullable();
+        });
+        (require database_path('migrations/2026_12_12_150000_create_cancelled_deposits.php'))->up();
+        (require database_path('migrations/2026_12_12_180000_add_cancelled_deposit_refunds.php'))->up();
+        \DB::table('cancelled_deposits')->insert(['id'=>1,'property_log_id'=>1,'property_id'=>7,'branch_id'=>$branch->id,
+            'branch_group_id'=>$group->id,'cancelled_at'=>'2026-09-20','snapshot'=>json_encode(['property'=>['offer_type'=>'sale'],
+            'listing_creator_id'=>3,'amount'=>'5000','currency'=>'TJS','money_holder'=>'company','branch_name'=>'Main','rops'=>[],'rop_ids'=>[]])]);
+        $url = '/api/agent-dashboard?month=2026-10&branch_group_id='.$group->id;
+        $this->getJson($url)->assertOk()->assertJsonPath('metrics.0.value', 0);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-10-01 00:30:00','Asia/Dushanbe')->setTimezone(config('app.timezone')));
+        $this->postJson('/api/reports/properties/cancelled-deposits/1/refunds', [
+            'action'=>'retain','version'=>0,'confirmed'=>true,'amount'=>'125.05','money_from'=>'original',
+            'request_id'=>(string)\Illuminate\Support\Str::uuid(),'comment'=>'Основание удержания',
+        ])->assertOk();
+        $this->travelBack();
+        $this->getJson($url.'&kind=sale')->assertOk()->assertJsonPath('metrics.0.value',12505)
+            ->assertJsonPath('metrics.0.series.0.value',12505)->assertJsonPath('metrics.1.value',0)
+            ->assertJsonPath('cancellations.confirmations.0.property_id',7);
+        $this->getJson($url.'&kind=rental')->assertOk()->assertJsonPath('metrics.0.value',0);
+        $this->getJson('/api/agent-dashboard?month=2026-09')->assertOk()->assertJsonPath('metrics.0.value',0)
+            ->assertJsonPath('cancellations.balances.currencies.TJS.company','4874.95');
+        $this->getJson('/api/reports/properties/cancelled-deposits?date_from=2026-09-01&date_to=2026-09-30')
+            ->assertOk()->assertJsonPath('balances.currencies.TJS.retained','125.05')->assertJsonCount(0,'confirmations');
+        Sanctum::actingAs($agent);
+        $this->getJson('/api/agent-dashboard?month=2026-10')->assertOk()->assertJsonPath('cancellations',null);
+    }
+
     public function test_deposit_metrics_match_across_dashboard_and_report(): void
     {
         [$admin, $agent, $branch, $group] = $this->fixture();

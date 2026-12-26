@@ -97,6 +97,47 @@ class DepositMoneyTest extends \Tests\TestCase
 
     private function parts(): array {return [['key'=>'a','holder'=>'company','name'=>'Касса Аура','amount'=>'4000.00'],['key'=>'b','holder'=>'owner','name'=>'Учебный собственник','amount'=>'6000.00']];}
     private function refund(array $extra=[]): array {return array_replace(['request_id'=>(string)\Illuminate\Support\Str::uuid(),'version'=>1,'action'=>'refund','amount'=>'1000.00','recipient'=>'Учебный покупатель','returned_at'=>now('Asia/Dushanbe')->toDateString(),'money_from'=>'b','comment'=>'Возврат по расписке'],$extra);}
+    public function test_confirmed_income_is_separate_from_custody_and_refunds(): void
+    {
+        $url = '/api/reports/properties/cancelled-deposits/1/refunds';
+        $this->postJson($url, ['request_id'=>(string)\Illuminate\Support\Str::uuid(), 'version'=>0,
+            'action'=>'distribution', 'allocations'=>$this->parts(), 'comment'=>'По ведомости'])->assertOk()->assertJsonPath('refund.retained', '0.00');
+        $request = $this->refund(['action'=>'retain','money_from'=>'a','amount'=>'1234.56']);
+        $this->postJson($url, $request)->assertUnprocessable();
+        $request['confirmed'] = true;
+        $this->postJson($url, ['money_from'=>'b'] + $request)->assertUnprocessable();
+        $this->postJson($url, ['amount'=>'4000.01'] + $request)->assertUnprocessable();
+        $this->postJson($url, $request)->assertOk()->assertJsonPath('refund.retained','1234.56')
+            ->assertJsonPath('refund.returned','0.00')->assertJsonPath('refund.remaining','8765.44');
+        $this->postJson($url, $request)->assertOk()->assertJsonCount(2,'history');
+        $this->postJson($url, $this->refund())->assertConflict();
+        $this->postJson($url, $this->refund(['version'=>2]))->assertOk()->assertJsonPath('refund.remaining','7765.44');
+        $service = app(\App\Services\CancelledDepositRefunds::class);
+        $facts = $service->attach(collect([['id'=>1]]));
+        $balance = (array)$service->balances($facts)['currencies'];
+        self::assertSame('2765.44', $balance['TJS']['company']);
+        self::assertSame('5000.00', $balance['TJS']['owner']);
+        self::assertSame('1000.00', $balance['TJS']['returned']);
+        self::assertSame('1234.56', $balance['TJS']['retained']);
+        $this->postJson($url, $this->refund(['version'=>3,'amount'=>'5000']))->assertOk();
+        $this->postJson($url, $this->refund(['version'=>4,'amount'=>'2765.44','money_from'=>'a','action'=>'retain','confirmed'=>true]))
+            ->assertOk()->assertJsonPath('refund.status','settled')->assertJsonPath('refund.remaining','0.00')
+            ->assertJsonPath('refund.retained','4000.00')->assertJsonPath('refund.returned','6000.00');
+        $this->postJson($url, $this->refund(['version'=>5]))->assertUnprocessable();
+    }
+
+    public function test_missing_currency_requires_explicit_confirmation_and_preserves_snapshot(): void
+    {
+        $url = '/api/reports/properties/cancelled-deposits/1/refunds';
+        $before = json_encode(['amount'=>100,'money_holder'=>'company']);
+        DB::table('cancelled_deposits')->where('id',1)->update(['snapshot'=>$before]);
+        $request = ['request_id'=>(string)\Illuminate\Support\Str::uuid(),'version'=>0,'action'=>'currency','comment'=>'По квитанции','currency'=>'USD','confirmed'=>true];
+        $this->postJson($url, $request)->assertOk()->assertJsonPath('refund.currency','USD')->assertJsonPath('refund.remaining','100.00');
+        $this->postJson($url, $this->refund(['action'=>'retain','money_from'=>'original','confirmed'=>true,'amount'=>'10']))->assertUnprocessable();
+        $this->postJson($url, ['version'=>1,'request_id'=>(string)\Illuminate\Support\Str::uuid(),'currency'=>'TJS'] + $request)->assertUnprocessable();
+        self::assertSame($before, DB::table('cancelled_deposits')->where('id',1)->value('snapshot'));
+    }
+
     public function test_distribution_then_partial_and_full_refunds_are_exact_and_idempotent(): void
     {
         $url='/api/reports/properties/cancelled-deposits/1/refunds';
@@ -138,6 +179,8 @@ class DepositMoneyTest extends \Tests\TestCase
         Sanctum::actingAs(User::findOrFail(101));
         $this->getJson('/api/reports/properties/cancelled-deposits/1/refunds')->assertOk();
         $this->postJson('/api/reports/properties/cancelled-deposits/1/refunds',$this->refund())->assertForbidden();
+        $this->postJson('/api/reports/properties/cancelled-deposits/1/refunds',
+            $this->refund(['action'=>'retain','money_from'=>'original','confirmed'=>true,'version'=>0]))->assertForbidden();
         $this->getJson('/api/properties/55/deposit-custody')->assertForbidden();
         Sanctum::actingAs(User::findOrFail(123));
         $this->getJson('/api/reports/properties/cancelled-deposits/1/refunds')->assertNotFound();
