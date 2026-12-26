@@ -740,6 +740,47 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->postJson($url.'/deal', ['version' => 3, 'status_comment' => 'Исправление'] + $payload)->assertOk();
         $this->assertEquals(0, $property->refresh()->company_commission_amount);
         $this->assertEquals(4200, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+        $this->postJson($url.'/sale-split', ['version' => 4, 'reset' => false, 'company' => 0, 'participants' => 0,
+            'payouts' => [['agent_id' => $actor->id, 'team' => 'sale', 'amount' => 0, 'reason' => 'Отказ от выплаты']]])->assertNoContent();
+        $this->assertEquals(0, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+        $this->postJson($url.'/sale-split', ['version' => 5, 'reset' => true])->assertNoContent();
+        $this->assertNull($property->refresh()->sale_commission_participants);
+        $this->assertEquals(5000, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+    }
+
+    public function test_individual_sale_reduction_requires_a_reason_and_preserves_the_other_side(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $url = '/api/properties/'.$property->id;
+        $seller = $this->makeUser($actor->role, $actor->branch_id, 'seller');
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 1, 'sale_user_id' => $seller->id,
+            'received_commission_amount' => 30438, 'received_commission_currency' => 'TJS',
+            'agents' => [['agent_id' => $seller->id, 'role' => 'main', 'team' => 'sale', 'commission_amount' => 7609.5],
+                ['agent_id' => $actor->id, 'role' => 'main', 'team' => 'listing', 'commission_amount' => 7609.5]]]))->assertOk();
+        $accountant = $this->makeUser(Role::create(['name' => 'Accountant', 'slug' => 'accountant']), $actor->branch_id, 'accountant');
+        Sanctum::actingAs($accountant);
+        $this->getJson($url)->assertOk()->assertJsonPath('sale_split_rows.0.limit', 760950);
+        $endpoint = $url.'/sale-split';
+        $split = ['version' => 2, 'reset' => false, 'company' => 3340, 'participants' => '10609.50',
+            'payouts' => [['agent_id' => $seller->id, 'team' => 'sale', 'amount' => '3000', 'reason' => '   '],
+                ['agent_id' => $actor->id, 'team' => 'listing', 'amount' => '7609.50']]];
+        $this->postJson($endpoint, $split)->assertUnprocessable()->assertJsonValidationErrors('payouts.0.reason', 'details.errors');
+        $split['payouts'][0]['reason'] = 'Решение комиссии';
+        $this->postJson($endpoint, ['participants' => 15219] + $split)->assertUnprocessable();
+        $bad = $split;
+        $bad['payouts'][0]['agent_id'] = $actor->id;
+        $this->postJson($endpoint, $bad)->assertUnprocessable();
+        $this->postJson($endpoint, $split)->assertNoContent();
+        $this->assertEquals(3340, $property->refresh()->company_commission_amount);
+        $this->assertEquals(1648850, json_decode($property->sale_commission_policy, true)['dispute']['remaining_cents']);
+        $this->assertDatabaseHas('property_agent_sales', ['agent_id' => $seller->id, 'agent_commission_amount' => 3000]);
+        $this->assertDatabaseHas('property_agent_sales', ['agent_id' => $actor->id, 'agent_commission_amount' => 7609.5]);
+        $this->getJson($url)->assertOk()->assertJsonPath('sale_split_rows.0.reason', 'Решение комиссии')
+            ->assertJsonPath('sale_split_rows.0.amount', 300000)->assertJsonPath('sale_split_rows.0.limit', 760950);
+        $this->postJson($endpoint, ['version' => 3, 'reset' => true])->assertNoContent();
+        $this->assertDatabaseHas('property_agent_sales', ['agent_id' => $seller->id, 'agent_commission_amount' => 7609.5]);
+        $this->getJson($url)->assertJsonPath('sale_split_rows.0.reason', '');
     }
 
     public function test_accounting_adjusts_disputed_sale_without_changing_gross_or_assignments(): void

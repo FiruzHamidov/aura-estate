@@ -517,7 +517,8 @@ class PropertyController extends Controller
             ] : null;
             $refreshState = $this->listingDateRefreshState($property);
             $payload['capabilities'] = $this->propertyCapabilities($authUser, $property, $refreshState);
-            if ($payload['capabilities']['can_adjust_sale_split']) {
+            if ($payload['capabilities']['can_adjust_sale_split'] && ! \App\Support\ClientPresentation::enabled()) {
+                $payload['sale_split_rows'] = app(\App\Services\SalePayoutAdjustments::class)->present($property);
                 $payload['moderation_version'] = $property->moderation_version;
             }
             if ($payload['capabilities']['can_manage_deal']) {
