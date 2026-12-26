@@ -88,14 +88,16 @@ final class SalePayoutAdjustments
         if (count($input) !== count($current)) {
             throw ValidationException::withMessages(['payouts' => 'Состав участников изменился. Откройте сделку заново.']);
         }
-        $credits = $this->transfers($current, $input);
+        // A rental has one team. Its entire fee can move between company and agents.
+        $rental = $sale->moderation_status === 'rented';
+        $credits = $rental ? array_fill(0, count($current), 0) : $this->transfers($current, $input);
         $sum = 0;
         $audit = [];
         foreach ($current as $i => $item) {
             $change = $input[$i];
             $amount = (int) round($change['amount'] * 100);
             $reason = trim($change['reason'] ?? '');
-            if ((int) $change['agent_id'] !== $item['agent_id'] || $change['team'] !== $item['team'] || $amount > $item['limit'] + $credits[$i]) {
+            if ((int) $change['agent_id'] !== $item['agent_id'] || $change['team'] !== $item['team'] || (! $rental && $amount > $item['limit'] + $credits[$i])) {
                 throw ValidationException::withMessages(["payouts.$i.amount" => 'Проверьте участника и исходную сумму выплаты.']);
             }
             if ($credits[$i] && $amount !== $item['limit'] + $credits[$i]) {

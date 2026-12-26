@@ -149,8 +149,10 @@ final class SaleCommissionPolicy
                 && ! $property->isDirty('moderation_status')) return;
             if ($property->received_commission_amount === null) return;
             $rates = self::RENTAL;
-            $fixed = $this->rates($property)['fixed_company_cents'] ?? null;
-            if ($fixed !== null) $rates['fixed_company_cents'] = $fixed;
+            $snapshot = $this->rates($property);
+            if (($snapshot['kind'] ?? null) === 'rental') {
+                $rates += array_intersect_key($snapshot, array_flip(['fixed_company_cents', 'dispute']));
+            }
             $property->sale_commission_policy = json_encode($rates, JSON_THROW_ON_ERROR);
         } elseif ($property->moderation_status === 'sold') {
             if (($this->rates($property)['kind'] ?? null) === 'rental') $property->sale_commission_policy = null;

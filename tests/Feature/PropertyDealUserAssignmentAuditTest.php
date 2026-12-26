@@ -1015,6 +1015,67 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertEquals(1000, $property->saleAgents()->sole()->pivot->agent_commission_amount);
         app(\App\Services\SaleCommissionPolicy::class)->prepare($property);
         $this->assertEquals(800, $property->company_commission_amount);
+        $this->postJson($url.'/sale-split', ['version' => 2, 'reset' => true])->assertNoContent();
+        $this->assertEquals(720, $property->refresh()->company_commission_amount);
+        $this->assertEquals(1080, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+    }
+
+    public function test_rental_recalculates_income_and_allows_balanced_adjustments_and_reset(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $property->forceFill(['offer_type' => 'rent', 'moderation_status' => 'rented', 'deal_status' => 'rented',
+            'sold_at' => now(), 'sale_user_id' => $actor->id, 'company_commission_amount' => 800,
+            'company_commission_currency' => 'TJS'])->saveQuietly();
+        Sanctum::actingAs($actor);
+        $url = '/api/properties/'.$property->id;
+        $data = ['version' => 1, 'automatic_split' => true, 'received_commission_amount' => 1600,
+            'sale_user_id' => $actor->id, 'agents' => [['agent_id' => $actor->id, 'commission_amount' => 960]]];
+        $row = ['agent_id' => $actor->id, 'team' => 'sale', 'amount' => 0, 'penalty' => true];
+        $this->postJson($url.'/rental-commission', $data + ['payouts' => [$row]])->assertUnprocessable();
+        $this->postJson($url.'/rental-commission', $data)->assertNoContent();
+        $this->assertEquals(640, $property->refresh()->company_commission_amount);
+        $this->assertEquals(960, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+        $this->getJson($url)->assertOk()->assertJsonPath('capabilities.can_adjust_sale_split', true)
+            ->assertJsonPath('sale_split_rows.0.amount', 96000);
+        $split = ['version' => 2, 'reset' => false, 'company' => 1600, 'participants' => 0,
+            'payouts' => [$row + ['reason' => 'Нарушение']]];
+        $this->postJson($url.'/sale-split', ['company' => 1599] + $split)->assertUnprocessable();
+        $this->postJson($url.'/sale-split', $split)->assertNoContent();
+        $this->assertEquals(1600, $property->refresh()->company_commission_amount);
+        $this->assertEquals(0, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+        $this->getJson($url)->assertJsonPath('sale_split_rows.0.reason', 'Нарушение');
+        $this->postJson($url.'/sale-split', ['version' => 3, 'reset' => false, 'company' => 500,
+            'participants' => 1100, 'payouts' => [['amount' => 1100, 'penalty' => false] + $row]])->assertNoContent();
+        $this->assertEquals(500, $property->refresh()->company_commission_amount);
+        $this->postJson($url.'/sale-split', ['version' => 4, 'reset' => true])->assertNoContent();
+        $this->assertEquals(640, $property->refresh()->company_commission_amount);
+        $this->assertEquals(960, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+    }
+
+    public function test_rental_penalty_can_be_transferred_to_another_agent_and_reversed(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $other = $this->makeUser($actor->role, $actor->branch_id, 'other');
+        $property->forceFill(['offer_type' => 'rent', 'moderation_status' => 'rented', 'deal_status' => 'rented',
+            'sold_at' => now(), 'sale_user_id' => $actor->id, 'agent_id' => $other->id,
+            'company_commission_amount' => 800, 'company_commission_currency' => 'TJS'])->saveQuietly();
+        Sanctum::actingAs($actor);
+        $url = '/api/properties/'.$property->id;
+        $this->postJson($url.'/rental-commission', ['version' => 1, 'automatic_split' => true,
+            'received_commission_amount' => 1600, 'sale_user_id' => $actor->id,
+            'agents' => [['agent_id' => $actor->id, 'commission_amount' => 480],
+                ['agent_id' => $other->id, 'commission_amount' => 480]],
+            'payouts' => [['agent_id' => $actor->id, 'team' => 'sale', 'amount' => 0, 'penalty' => true, 'reason' => 'Нарушение'],
+                ['agent_id' => $other->id, 'team' => 'sale', 'amount' => 960]]])->assertNoContent();
+        $this->assertEquals(640, $property->refresh()->company_commission_amount);
+        $this->assertEquals(960, $property->saleAgents()->find($other->id)->pivot->agent_commission_amount);
+        $this->getJson($url)->assertJsonPath('sale_split_rows.0.penalty', true);
+        $this->postJson($url.'/sale-split', ['version' => 2, 'reset' => true])->assertNoContent();
+        foreach ([$actor, $other] as $agent) {
+            $this->assertEquals(480, $property->saleAgents()->find($agent->id)->pivot->agent_commission_amount);
+        }
     }
 
     public function test_legacy_rental_without_income_requires_a_closer_and_balanced_payouts(): void
