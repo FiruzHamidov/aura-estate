@@ -579,6 +579,9 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             $table->id();
             $table->integer('property_id');
             $table->integer('agent_id');
+            $table->string('client_name')->nullable();
+            $table->integer('client_id')->nullable();
+            $table->integer('crm_client_id')->nullable();
             $table->integer('co_agent_id')->nullable();
             $table->string('status');
             $table->timestamp('start_time');
@@ -590,16 +593,28 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             $ids[] = $id;
             DB::table('properties')->where('id', $id)->update(['created_at' => $day, 'deposit_user_id' => $agent->id,
                 'deposit_received_at' => $day, 'contract_type_id' => 2, 'contract_signed_at' => $day]);
-            foreach (['completed', 'completed', 'cancelled'] as $status) {
+            foreach (['completed', 'completed', 'cancelled'] as $index => $status) {
                 DB::table('bookings')->insert(['agent_id' => $agent->id, 'property_id' => $id,
-                    'status' => $status, 'start_time' => $day]);
+                    'status' => $status, 'start_time' => $index ? '2026-11-04 13:30:00' : $day,
+                    'client_name' => 'Клиент '.$index, 'co_agent_id' => $index ? $this->confirmer->id : null]);
             }
         }
         Sanctum::actingAs($this->agent);
         $metrics = collect($this->getJson('/api/agent-dashboard?month=2026-11')->assertOk()->json('metrics'))->keyBy('key');
         $event = ['property_id' => $ids[0], 'date' => '2026-11-04'];
-        foreach (['objects', 'contracts', 'deposits', 'active_deposits', 'shows'] as $key) {
-            self::assertSame($key === 'shows' ? [$event, $event] : [$event], $metrics[$key]['events'], $key);
+        foreach (['objects', 'contracts', 'deposits', 'active_deposits'] as $key) {
+            self::assertSame([$event], $metrics[$key]['events'], $key);
+        }
+        self::assertSame([
+            $event + ['time'=>'18:30', 'agent_name'=>$this->agent->name, 'co_agent_name'=>$this->confirmer->name, 'client_name'=>'Клиент 1'],
+            $event + ['time'=>'17:00', 'agent_name'=>$this->agent->name, 'co_agent_name'=>null, 'client_name'=>'Клиент 0'],
+        ], $metrics['shows']['events']);
+        $private = $this->withHeader('X-Aura-Client-Presentation', '1')->getJson('/api/agent-dashboard?month=2026-11');
+        if ($private->status() !== 403) {
+            $privateEvents = collect($private->assertOk()->json('metrics'))->keyBy('key')['shows']['events'];
+            self::assertSame([$event + ['restricted'=>true], $event + ['restricted'=>true]], $privateEvents);
+        } else {
+            $private->assertForbidden();
         }
     }
 
