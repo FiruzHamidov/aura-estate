@@ -41,6 +41,7 @@ class EnsureUserIsNotClient
 
         if (in_array($action, [
             \App\Http\Controllers\AdvertisingPaymentController::class.'@index',
+            \App\Http\Controllers\AdvertisingPaymentController::class.'@report',
             \App\Http\Controllers\AdvertisingPaymentController::class.'@store',
             \App\Http\Controllers\AdvertisingPaymentController::class.'@voidPayment',
         ], true)) {

@@ -28,6 +28,24 @@ final class AdvertisingPaymentController extends Controller
         return User::query()->activeForSelection()->whereHas('role', fn ($r) => $r->withPermission('users.subject.public_agent'));
     }
 
+    public function report(Request $request, \App\Services\AdvertisingReport $report)
+    {
+        $this->authorizePayment($request->user());
+        $filters = $request->validate([
+            'date_from' => 'required|date_format:Y-m-d',
+            'date_to' => 'required|date_format:Y-m-d|after_or_equal:date_from',
+            'branch_id' => 'sometimes|integer|min:1',
+            'branch_group_id' => 'sometimes|integer|min:1',
+            'agent_id' => 'sometimes|integer|min:1',
+            'property_id' => 'sometimes|integer|min:1',
+            'page' => 'sometimes|integer|min:1|max:1000000',
+            'per_page' => 'sometimes|integer|in:10,20,50',
+        ]);
+
+        return response()->json(DB::transaction(fn () => $report->build($filters)))
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function index(Request $request, Property $property)
     {
         $this->authorizePayment($request->user());

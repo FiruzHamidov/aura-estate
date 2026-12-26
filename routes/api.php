@@ -733,6 +733,7 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::patch('/properties/{id}/legal', [\App\Http\Controllers\PropertyLegalController::class, 'update'])->whereNumber('id');
 
         // Отчёты
+        Route::get('/reports/advertising', [\App\Http\Controllers\AdvertisingPaymentController::class, 'report']);
         Route::get('/reports/properties/cancelled-deposits/{id}/refunds', [\App\Http\Controllers\CancelledDepositRefundController::class, 'show'])->whereNumber('id');
         Route::post('/reports/properties/cancelled-deposits/{id}/refunds', [\App\Http\Controllers\CancelledDepositRefundController::class, 'store'])->whereNumber('id');
         Route::get('/reports/properties/cancelled-deposits', [PropertyReportController::class, 'cancelledDeposits']);
