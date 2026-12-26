@@ -32,16 +32,22 @@ final class CancelledDepositRefundController extends Controller
         abort_unless($request->user()?->hasPermission('property_reports.cancelled_deposits.refund'),403);
         $data=$request->validate([
             'request_id'=>'required|uuid', 'version'=>'required|integer|min:0',
-            'action'=>['required',Rule::in(['refund','distribution'])],
-            'amount'=>['required_if:action,refund','nullable','regex:/^\d{1,15}(\.\d{1,2})?$/'],
+            'action'=>['required',Rule::in(['refund','distribution','retain','currency'])],
+            'amount'=>['required_if:action,refund,retain','nullable','regex:/^\d{1,15}(\.\d{1,2})?$/'],
             'recipient'=>'required_if:action,refund|nullable|string|max:250',
             'returned_at'=>'required_if:action,refund|nullable|date_format:Y-m-d|before_or_equal:'.now('Asia/Dushanbe')->toDateString(),
-            'money_from'=>'required_if:action,refund|nullable|string|max:80',
+            'confirmed'=>'required_if:action,retain,currency|boolean',
+            'currency'=>'required_if:action,currency|in:TJS,USD',
+            'money_from'=>'required_if:action,refund,retain|nullable|string|max:80',
             'allocations'=>'required_if:action,distribution|array|max:50',
             'allocations.*.key'=>'required|string|max:80', 'allocations.*.holder'=>'required|string|max:30',
             'allocations.*.name'=>'required|string|max:250', 'allocations.*.amount'=>['required','regex:/^\d{1,15}(\.\d{1,2})?$/'],
             'comment'=>'required|string|max:3000',
         ]);
+        if (in_array($data['action'], ['retain','currency'], true)) {
+            abort_unless(in_array($request->user()->role?->slug, ['admin','superadmin','accountant'], true), 403);
+            abort_unless($request->boolean('confirmed') && trim($data['comment']) !== '', 422);
+        }
         $data['version']=(int)$data['version'];
         DB::transaction(function () use ($request,$id,$data) {
             $row=$this->row($request,$id,true);
@@ -54,19 +60,29 @@ final class CancelledDepositRefundController extends Controller
             abort_unless((int)$row->refund_version===$data['version'],409,'Возврат уже изменён. Обновите данные перед сохранением.');
             $events=DB::table('cancelled_deposit_refunds')->where('cancelled_deposit_id',$id)->get();
             $summary=app(CancelledDepositRefunds::class)->summary($row,$events);
-            $snapshot=json_decode($row->snapshot,true);
-            $amount=BigDecimal::of($data['action']==='refund' ? $data['amount'] : '0');
-            if ($data['action']==='refund') {
-                abort_unless($summary['remaining']!==null,422,'В истории не указаны сумма или валюта залога. Возврат нельзя рассчитать.');
-                abort_unless($amount->isPositive() && $amount->isLessThanOrEqualTo(BigDecimal::of($summary['remaining'])),422,'Сумма возврата должна быть больше нуля и не превышать остаток.');
+            $retain = $data['action'] === 'retain';
+            $clarify = $data['action'] === 'currency';
+            $withdraw = $retain || $data['action'] === 'refund';
+            if ($clarify) {
+                abort_unless(empty($summary['currency']) && is_numeric($summary['amount']) && (float)$summary['amount'] > 0, 422, 'Можно уточнить только отсутствующую валюту известной суммы.');
+                $summary['currency'] = $data['currency'];
+                $summary['remaining'] = $summary['amount'];
             }
-            abort_unless($summary['remaining']!==null,422,'Не указаны сумма или валюта залога. Учёт нельзя рассчитать.');
+            abort_unless($summary['remaining'] !== null, 422, 'Не указаны сумма или валюта залога.');
+            if ($retain) {
+                abort_unless($summary['currency'] === 'TJS', 422, 'Доход можно подтвердить только в сомони.');
+            }
+            $amount = BigDecimal::of($withdraw ? $data['amount'] : '0');
+            if ($withdraw) {
+                abort_unless($amount->isPositive() && $amount->isLessThanOrEqualTo($summary['remaining']), 422, 'Сумма должна быть больше нуля и не превышать остаток.');
+            }
             $remaining=BigDecimal::of($summary['remaining'])->minus($amount);
             $allocations=$summary['allocations'];
             $source=null;
-            if ($data['action']==='refund') {
+            if ($withdraw) {
                 foreach ($allocations as &$holder) {
                     if ($holder['key']!==$data['money_from']) continue;
+                    abort_if($retain && $holder['holder'] !== 'company', 422, 'Удержать можно только деньги у Ауры.');
                     $source=$holder['name'];
                     abort_unless($amount->isLessThanOrEqualTo(BigDecimal::of($holder['amount'])),422,'У выбранного держателя недостаточно денег.');
                     $holder['amount']=(string)BigDecimal::of($holder['amount'])->minus($amount)->toScale(2);
@@ -74,13 +90,13 @@ final class CancelledDepositRefundController extends Controller
                 unset($holder);
                 abort_unless($source,422,'Сначала укажите, где находятся деньги, затем выберите держателя.');
                 $allocations=array_values(array_filter($allocations,fn ($r)=>(float)$r['amount']>0));
-            } else $allocations=$data['allocations'];
+            } elseif (!$clarify) $allocations=$data['allocations'];
             $custody=app(\App\Services\DepositCustody::class);
-            $allocations=$custody->normalize($allocations,(string)$remaining);
-            $location=$remaining->isZero() ? 'Возвращено полностью' : $custody->label($allocations);
+            if (!$clarify || $allocations) $allocations=$custody->normalize($allocations,(string)$remaining);
+            $location=$remaining->isZero() ? ($retain || (float)$summary['retained'] > 0 ? 'Без остатка' : 'Возвращено полностью') : $custody->label($allocations);
             DB::table('cancelled_deposit_refunds')->insert([
                 'cancelled_deposit_id'=>$id,'request_id'=>$data['request_id'],'request_hash'=>$hash,
-                'action'=>$data['action'],'amount'=>(string)$amount->toScale(2),'currency'=>$snapshot['currency'] ?? null,
+                'action'=>$data['action'],'amount'=>(string)$amount->toScale(2),'currency'=>$summary['currency'],
                 'recipient'=>$data['action']==='refund' ? $data['recipient'] : null,
                 'returned_at'=>$data['action']==='refund' ? $data['returned_at'] : null,
                 'money_from'=>$source,

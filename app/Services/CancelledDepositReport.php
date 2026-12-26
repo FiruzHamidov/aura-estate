@@ -103,7 +103,35 @@ final class CancelledDepositReport
         return $this->excludeSalesToDepositors($events);
     }
 
-    public function build(User $actor, array $filters): array
+    public function matches(array $row, array $filters): bool
+    {
+        foreach (['branch_id', 'branch_group_id'] as $field) {
+            if (isset($filters[$field]) && (int)$row[$field] !== (int)$filters[$field]) return false;
+        }
+        if (isset($filters['rop_id']) && !in_array((int)$filters['rop_id'], $row['rop_ids'] ?? [], true)) return false;
+        return empty($filters['offer_type']) || ($row['property']['offer_type'] ?? null) === $filters['offer_type'];
+    }
+
+    // Income belongs to the confirmation day even when cancellation was in a prior month.
+    public function confirmations(User $actor, array $filters): Collection
+    {
+        if (!DB::getSchemaBuilder()->hasTable('cancelled_deposit_refunds')) return collect();
+        $from = Carbon::parse($filters['date_from'], 'Asia/Dushanbe')->startOfDay()->setTimezone(config('app.timezone'));
+        $until = Carbon::parse($filters['date_to'], 'Asia/Dushanbe')->addDay()->startOfDay()->setTimezone(config('app.timezone'));
+        return DB::table('cancelled_deposit_refunds as r')
+            ->joinSub($this->accessibleQuery($actor), 'c', 'c.id', '=', 'r.cancelled_deposit_id')
+            ->where('r.action', 'retain')->where('r.currency', 'TJS')
+            ->where('r.created_at', '>=', $from)->where('r.created_at', '<', $until)
+            ->orderByDesc('r.id')->get(['r.id','c.property_id','c.branch_id','c.branch_group_id','c.snapshot','r.created_at','r.amount'])
+            ->filter(fn ($row) => $this->matches((array)$row + json_decode($row->snapshot, true), $filters))
+            ->map(fn ($row) => [
+                'id'=>$row->id, 'property_id'=>$row->property_id,
+                'date'=>Carbon::parse($row->created_at)->timezone('Asia/Dushanbe')->toDateString(),
+                'amount_minor'=>\Brick\Math\BigDecimal::of($row->amount)->multipliedBy(100)->toInt(),
+            ])->values();
+    }
+
+    public function facts(User $actor, array $filters): Collection
     {
         $facts = $this->events($actor, $filters)
             ->map(function ($row) {
@@ -113,13 +141,18 @@ final class CancelledDepositReport
                     'cancelled_at' => Carbon::parse($row->cancelled_at)->timezone('Asia/Dushanbe')->toIso8601String(),
                 ]);
             });
-        $facts = app(CancelledDepositRefunds::class)->attach($facts);
+        return app(CancelledDepositRefunds::class)->attach($facts);
+    }
+
+    public function build(User $actor, array $filters): array
+    {
+        $facts = $this->facts($actor, $filters);
         $options = ['rops' => $facts->pluck('rops')->flatten(1)->unique('id')->values(),
             'branches' => $facts->map(fn ($r) => ['id' => $r['branch_id'], 'name' => $r['branch_name']])->filter(fn ($r) => $r['id'])->unique('id')->values()];
-        foreach (['branch_id', 'rop_id'] as $field) {
-            if (isset($filters[$field])) $facts = $facts->filter(fn ($r) => $field === 'rop_id'
-                ? in_array((int) $filters[$field], $r['rop_ids'], true) : (int) $r[$field] === (int) $filters[$field]);
-        }
+        $options['groups'] = $facts->filter(fn ($r) => $r['branch_group_id'])
+            ->map(fn ($r) => ['id'=>$r['branch_group_id'], 'name'=>$r['group_name'] ?? '№'.$r['branch_group_id'], 'branch_id'=>$r['branch_id']])
+            ->unique('id')->values();
+        $facts = $facts->filter(fn ($row) => $this->matches($row, $filters));
         $summary = function ($rows) {
             return ['cancellations' => $rows->count(), 'objects' => $rows->pluck('property_id')->unique()->count(),
                 'missing_amount' => $rows->filter(fn ($r) => $r['amount'] === null || !$r['currency'])->count(),
@@ -150,7 +183,9 @@ final class CancelledDepositReport
                 return $row;
             });
         }
-        return ['totals' => $summary($facts), 'by_rop' => array_values(array_map(fn ($r) => ['id' => $r['id'], 'name' => $r['name']] + $summary($r['items']), $byRop)),
+        return ['balances'=>app(CancelledDepositRefunds::class)->balances($facts),
+            'confirmations'=>$this->confirmations($actor, $filters),
+            'totals' => $summary($facts), 'by_rop' => array_values(array_map(fn ($r) => ['id' => $r['id'], 'name' => $r['name']] + $summary($r['items']), $byRop)),
             'data' => $rows, 'page' => $page, 'per_page' => $perPage,
             'options' => $options, 'filters' => $filters, 'timezone' => 'Asia/Dushanbe'];
     }

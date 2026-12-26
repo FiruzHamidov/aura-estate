@@ -26,6 +26,7 @@ class PropertyReportController extends Controller
         $filters = $request->validate([
             'date_from' => 'required|date_format:Y-m-d',
             'date_to' => 'required|date_format:Y-m-d|after_or_equal:date_from',
+            'branch_group_id'=>'nullable|integer|min:1', 'offer_type'=>'nullable|in:sale,rent',
             'branch_id' => 'nullable|integer|min:1', 'rop_id' => 'nullable|integer|min:1',
             'per_page' => 'sometimes|integer|in:10,20,50',
             'page' => 'nullable|integer|min:1|max:100000',

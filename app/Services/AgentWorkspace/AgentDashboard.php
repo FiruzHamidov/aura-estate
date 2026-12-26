@@ -197,17 +197,26 @@ final class AgentDashboard
         } else {
             $metrics['deposits']['status'] = $metrics['active_deposits']['status'] = 'unavailable';
         }
+        $cancellations = null;
         if (isset($metrics['cancelled_deposits'])) {
-            $events = app(\App\Services\CancelledDepositReport::class)->events($actor, [
-                'date_from' => $start->toDateString(), 'date_to' => $lastDay->toDateString(),
+            $report = app(\App\Services\CancelledDepositReport::class);
+            $filters = array_filter([
+                'date_from'=>$start->toDateString(), 'date_to'=>$lastDay->toDateString(),
+                'branch_id'=>$branchId, 'branch_group_id'=>$groupId,
+                'offer_type'=>$kind === 'all' ? null : ($kind === 'rental' ? 'rent' : 'sale'),
             ]);
-            foreach ($events as $event) {
-                if ($branchId && (int) $event->branch_id !== $branchId) continue;
-                if ($groupId && (int) $event->branch_group_id !== $groupId) continue;
-                $offer = json_decode($event->snapshot, true)['property']['offer_type'] ?? null;
-                if ($kind === 'all' || $offer === ($kind === 'rental' ? 'rent' : 'sale')) {
-                    $add('cancelled_deposits', $dateOf($event->cancelled_at));
+            $facts = $report->facts($actor, $filters)->filter(fn ($row) => $report->matches($row, $filters));
+            foreach ($facts as $event) {
+                $add('cancelled_deposits', substr($event['cancelled_at'], 0, 10));
+            }
+            $cancellations = ['filters'=>$filters, 'balances'=>app(\App\Services\CancelledDepositRefunds::class)->balances($facts)];
+            if ($companyIncome) {
+                $confirmations = $report->confirmations($actor, $filters);
+                foreach ($confirmations as $entry) {
+                    $add('revenue', $entry['date'], $entry['amount_minor']);
                 }
+                $metrics['revenue']['method'] .= ' Удержания по отменённым залогам учитываются по дате подтверждения.';
+                $cancellations['confirmations'] = $confirmations;
             }
         }
         if (Schema::hasTable('bookings')) {
@@ -245,7 +254,7 @@ final class AgentDashboard
             $metric['series'] = array_map(fn ($date, $value) => ['date' => $date, 'value' => $metric['status'] === 'unavailable' ? null : $value], array_keys($metric['series']), $metric['series']);
         }
 
-        return ['month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
+        return ['cancellations'=>$cancellations, 'month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
             'branches' => $branches->values(), 'groups' => $groups->values(), 'branch_id' => $branchId, 'branch_group_id' => $groupId,
             'scope' => $groupId ? 'group' : ($branchId ? 'branch' : ($overview ? 'all' : 'own')), 'scope_label' => $scopeLabel, 'data_source' => 'listing_participants', 'agent_id' => $actor->id, 'metrics' => array_values($metrics), 'goals' => $goals, 'can_view_rating' => $actor->hasPermission('agent_rating.view')];
     }
