@@ -360,7 +360,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->agent->unsetRelation('role');
         Sanctum::actingAs($this->agent);
         $this->getJson('/api/agent-ratings?month=2026-11&category=offices&scope=group:1')->assertOk()
-            ->assertJsonCount(1, 'office_rows')->assertJsonPath('office_rows.0.score_minor', 10000)->assertJsonPath('office_rows.0.agent_count', 1);
+            ->assertJsonCount(1, 'office_rows')->assertJsonPath('office_rows.0.score_minor', null)->assertJsonPath('office_rows.0.agent_count', 1);
         $this->getJson('/api/agent-ratings?month=2026-11&category=offices&scope=all')->assertForbidden();
         $this->getJson('/api/agent-ratings?month=2026-11&category=offices&scope=own')->assertForbidden();
     }
@@ -838,6 +838,65 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson('/api/agent-ratings/participants?snapshot_id='.$result['snapshot_id'])->assertOk()->assertJsonCount(19, 'rows');
     }
 
+    public function test_rating_amounts_are_private_in_leaders_pages_offices_and_breakdowns(): void
+    {
+        $other = $this->user('agent', 2);
+        $p = $this->property();
+        $this->participant($p, $this->agent, '100');
+        $this->participant($p, $other, '555', 'assistant');
+        $url = '/api/agent-ratings?month=2026-11';
+        Sanctum::actingAs($this->agent);
+        $snapshot = $this->getJson($url)->assertOk()->assertJsonPath('rows.0.rank', 1)
+            ->assertJsonPath('rows.0.score_minor', null)->assertJsonPath('rows.0.can_view_details', false)
+            ->assertJsonPath('leaders.0.score_minor', null)->assertJsonPath('me.score_minor', 10000)
+            ->assertJsonPath('rows.1.score_minor', 10000)->assertJsonPath('summary', null)->json('snapshot_id');
+        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$snapshot)->assertOk()
+            ->assertJsonPath('rows.0.score_minor', null)->assertJsonPath('leaders.0.score_minor', null);
+        $this->getJson($url.'&category=offices')->assertOk()->assertJsonPath('office_rows.0.score_minor', null);
+        $this->getJson('/api/agent-ratings/'.$other->id.'/breakdown?snapshot_id='.$snapshot)->assertForbidden();
+        $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$snapshot)
+            ->assertOk()->assertJsonPath('total_minor', 10000);
+        Sanctum::actingAs($this->user('owner', 1));
+        $this->getJson($url)->assertOk()->assertJsonPath('summary', null)->assertJsonPath('rows.0.score_minor', null);
+        foreach ([$this->user('accountant', 1), $this->admin, $this->confirmer] as $actor) {
+            Sanctum::actingAs($actor);
+            $id = $this->getJson($url)->assertOk()->assertJsonPath('leaders.0.score_minor', 55500)
+                ->assertJsonPath('summary.score_minor', 65500)->json('snapshot_id');
+            $this->getJson('/api/agent-ratings/'.$other->id.'/breakdown?snapshot_id='.$id)
+                ->assertOk()->assertJsonPath('total_minor', 55500);
+        }
+    }
+
+    public function test_rating_limits_managers_to_current_members_even_after_transfer(): void
+    {
+        Schema::create('rop_branch_groups', function ($table) {
+            $table->integer('rop_id');
+            $table->integer('branch_group_id');
+        });
+        $rop = $this->user('rop', 1);
+        DB::table('rop_branch_groups')->insert(['rop_id' => $rop->id, 'branch_group_id' => 1]);
+        $director = $this->user('branch_director', 1);
+        $p = $this->property();
+        $other = $this->user('agent', 2);
+        $this->participant($p, $this->agent, '100');
+        $this->participant($p, $other, '555', 'assistant');
+        $url = '/api/agent-ratings?month=2026-11';
+        Sanctum::actingAs($rop);
+        $id = $this->getJson($url)->assertOk()->assertJsonCount(1, 'rows')
+            ->assertJsonPath('rows.0.score_minor', 10000)->json('snapshot_id');
+        $this->getJson('/api/agent-ratings/'.$other->id.'/breakdown?snapshot_id='.$id)->assertForbidden();
+        $this->getJson($url.'&category=offices')->assertOk()->assertJsonPath('office_rows.0.score_minor', 10000);
+        $this->agent->forceFill(['branch_group_id' => 2])->saveQuietly();
+        $this->getJson('/api/agent-ratings/participants?snapshot_id='.$id)->assertForbidden();
+        Sanctum::actingAs($director);
+        $id = $this->getJson($url)->assertOk()->assertJsonCount(2, 'rows')
+            ->assertJsonPath('rows.0.score_minor', 55500)->assertJsonPath('rows.1.score_minor', 10000)->json('snapshot_id');
+        DB::table('branches')->insert(['id' => 2, 'name' => 'Другой филиал']);
+        $other->forceFill(['branch_id' => 2])->saveQuietly();
+        $this->getJson('/api/agent-ratings/'.$other->id.'/breakdown?snapshot_id='.$id)->assertForbidden();
+        $this->getJson($url)->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.score_minor', 10000);
+    }
+
     public function test_snapshot_access_revocation_and_peer_financial_details_remain_protected(): void
     {
         $p = $this->property();
@@ -845,8 +904,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->participant($p, $other, '100');
         Sanctum::actingAs($this->agent);
         $id = $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->json('snapshot_id');
-        $this->getJson('/api/agent-ratings/'.$other->id.'/breakdown?snapshot_id='.$id)->assertOk()
-            ->assertJsonCount(0, 'rows')->assertJsonPath('restricted_credit_minor', 10000);
+        $this->getJson('/api/agent-ratings/'.$other->id.'/breakdown?snapshot_id='.$id)->assertForbidden();
         $this->agent->role->forceFill(['permissions' => ['agent_rating.view', 'agent_rating.scope.own']])->save();
         $this->agent->unsetRelation('role');
         $this->getJson('/api/agent-ratings/participants?snapshot_id='.$id)->assertForbidden();

@@ -22,7 +22,7 @@ final class AgentDashboard
             && $actor->hasPermission('property_reports.scope.all')
             && $actor->hasPermission('properties.reports.economics');
         $overview = ! $actor->usesAssignedGroupScope()
-            && ($accountingOverview || $actor->hasPermission('agent_rating.scope.all'));
+            && ($accountingOverview || (! $actor->hasRole('accountant') && $actor->hasPermission('agent_rating.scope.all')));
         $companyIncome = $overview && ($accountingOverview || in_array($actor->role?->slug, ['admin', 'superadmin'], true));
         $branches = $groups = collect();
         $scopeLabel = $overview ? 'Вся компания' : 'Ваши результаты';

@@ -29,6 +29,20 @@ class RolePermissionsTest extends TestCase
         (require database_path('migrations/2026_10_10_000000_add_role_permissions.php'))->up();
     }
 
+    public function test_accountant_rating_migration_grants_read_only_and_audits_once(): void
+    {
+        $role = Role::where('slug', 'accountant')->firstOrFail();
+        $role->forceFill(['permissions' => ['properties.edit', 'agent_rating.scope.branch']])->save();
+        $migration = require database_path('migrations/2026_12_26_203000_grant_accountant_rating_read.php');
+        $migration->up();
+        $migration->up();
+
+        $this->assertEqualsCanonicalizing([
+            'properties.edit', 'agent_rating.view', 'agent_rating.scope.all', 'agent_rating.details',
+        ], $role->fresh()->permissions);
+        $this->assertSame(1, DB::table('role_permission_audits')->where('role_id', $role->id)->count());
+    }
+
     public function test_duplicate_migration_preserves_explicit_rights_without_granting_rop_override(): void
     {
         $rop = Role::where('slug', 'rop')->firstOrFail();
