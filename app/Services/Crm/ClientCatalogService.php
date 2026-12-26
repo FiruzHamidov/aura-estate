@@ -81,12 +81,23 @@ final class ClientCatalogService
         // Keep this gate shared by lists, counts, claims, writes and rebalancing.
         $cutoff = now()->subDays(self::PROTECTION_DAYS);
         $bookingCutoff = $cutoff->copy()->utc();
+        $buyerStatuses = ['deposit', 'sold', 'sold_by_owner'];
         return Client::query()
             ->where('clients.created_at', '<=', $cutoff)
             ->whereNotExists(fn ($events) => $events->selectRaw('1')->from('crm_audit_logs')
                 ->whereColumn('auditable_id', 'clients.id')
                 ->where('auditable_type', (new Client)->getMorphClass())
                 ->where('event', 'restored')->where('created_at', '>', $cutoff))
+            // Quick creation can precede saving the deal. Existing CRM contacts are
+            // protected by the property link without changing their original source.
+            ->whereNotExists(fn ($events) => $events->selectRaw('1')->from('crm_audit_logs')
+                ->whereColumn('auditable_id', 'clients.id')
+                ->where('auditable_type', (new Client)->getMorphClass())
+                ->where('event', 'created')->whereIn('context->buyer_purpose', ['deposit', 'sold']))
+            ->whereNotExists(fn ($deals) => $deals->selectRaw('1')->from('properties')
+                ->whereColumn('properties.buyer_client_id', 'clients.id')
+                ->where(fn ($state) => $state->whereIn('properties.deal_status', $buyerStatuses)
+                    ->orWhereIn('properties.moderation_status', $buyerStatuses)))
             ->whereDoesntHave('bookings', fn (Builder $shows) => $shows
                 ->whereIn('status', ['pending', 'confirmed', 'completed'])
                 ->whereRaw('COALESCE(end_time, start_time, created_at) > ?', [$bookingCutoff]))

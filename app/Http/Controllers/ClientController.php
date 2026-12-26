@@ -293,7 +293,7 @@ class ClientController extends Controller
         return $payload;
     }
 
-    private function logClientCreated(Client $client, User $actor): void
+    private function logClientCreated(Client $client, User $actor, ?string $buyerPurpose): void
     {
         $this->auditLogger->log(
             $client,
@@ -310,7 +310,7 @@ class ClientController extends Controller
                 'status' => $client->status,
             ],
             'Client created.',
-            ['client_id' => $client->id]
+            ['client_id' => $client->id] + ($buyerPurpose ? ['buyer_purpose' => $buyerPurpose] : [])
         );
     }
 
@@ -503,6 +503,7 @@ class ClientController extends Controller
                 'status' => ['nullable', Rule::in(['active', 'inactive'])],
                 'status_id' => 'nullable|integer|exists:client_need_statuses,id',
                 'meta' => 'nullable|array',
+                'buyer_purpose' => ['sometimes', 'required', 'in:deposit,sold', 'prohibited_unless:contact_kind,buyer'],
                 'context_type' => ['nullable', Rule::in(ClientAttachService::contextTypes())],
                 'context_id' => 'nullable|integer',
                 'property_relation' => ['nullable', Rule::in(ClientAttachService::propertyRelations())],
@@ -594,7 +595,7 @@ class ClientController extends Controller
 
                 throw $exception;
             }
-            $this->logClientCreated($client, $authUser);
+            $this->logClientCreated($client, $authUser, $request->input('buyer_purpose'));
 
             return response()->json($client->load($this->showRelations()), 201);
         });
