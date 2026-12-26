@@ -783,6 +783,35 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->getJson($url)->assertJsonPath('sale_split_rows.0.reason', '');
     }
 
+    public function test_full_penalty_is_scoped_to_one_role_and_requires_a_reason(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $url = '/api/properties/'.$property->id;
+        $rows = [];
+        foreach (['sale', 'listing'] as $team) {
+            $rows[] = ['agent_id' => $actor->id, 'team' => $team, 'role' => 'main', 'commission_amount' => 1250];
+        }
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 1, 'sale_user_id' => $actor->id,
+            'received_commission_amount' => 5000, 'received_commission_currency' => 'TJS', 'agents' => $rows]))->assertOk();
+        $this->postJson($url.'/sale-split', ['version' => 2, 'reset' => false, 'company' => 3750, 'participants' => 1250])->assertNoContent();
+        foreach ([0, 1] as $index) {
+            $data = ['version' => 3 + $index, 'reset' => false, 'company' => 3750, 'participants' => 625,
+                'payouts' => array_map(fn ($row) => ['agent_id' => $actor->id, 'team' => $row['team'], 'amount' => 625], $rows)];
+            $data['payouts'][$index]['penalty'] = true;
+            $this->postJson($url.'/sale-split', $data)->assertUnprocessable();
+            $data['payouts'][$index]['amount'] = 0;
+            $this->postJson($url.'/sale-split', $data)->assertUnprocessable()->assertJsonValidationErrors("payouts.$index.reason", 'details.errors');
+            $data['payouts'][$index]['reason'] = 'Нарушение регламента';
+            $this->postJson($url.'/sale-split', $data)->assertNoContent();
+            $this->getJson($url)->assertOk()->assertJsonPath("sale_split_rows.$index.penalty", true)
+                ->assertJsonPath("sale_split_rows.$index.amount", 0)->assertJsonPath("sale_split_rows.$index.reason", 'Нарушение регламента')
+                ->assertJsonPath('sale_split_rows.'.(1 - $index).'.amount', 62500);
+            $this->assertEquals(3750, $property->refresh()->company_commission_amount);
+            $this->assertEquals(625, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+        }
+    }
+
     public function test_accounting_adjusts_disputed_sale_without_changing_gross_or_assignments(): void
     {
         [$actor, $property] = $this->workflowFixture();

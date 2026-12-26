@@ -35,6 +35,7 @@ final class SalePayoutAdjustments
         foreach ($result as $i => $item) {
             $id = $item['agent_id'];
             $result[$i]['name'] = $names[$id] ?? "Сотрудник #$id";
+            $result[$i]['penalty'] = $audit['payouts'][$i]['penalty'] ?? false;
             $result[$i]['reason'] = $audit['payouts'][$i]['reason'] ?? '';
         }
         return $result;
@@ -72,13 +73,17 @@ final class SalePayoutAdjustments
             if ((int) $change['agent_id'] !== $item['agent_id'] || $change['team'] !== $item['team'] || $amount > $item['limit']) {
                 throw ValidationException::withMessages(["payouts.$i.amount" => 'Проверьте участника и исходную сумму выплаты.']);
             }
+            $penalty = (bool) ($change['penalty'] ?? false);
+            if ($penalty && ($amount !== 0 || $item['limit'] <= 0)) {
+                throw ValidationException::withMessages(["payouts.$i.amount" => 'При полном штрафе выплата должна быть нулевой, а исходная сумма положительной.']);
+            }
             if ($amount < $item['limit'] && ! preg_match('/\S/u', $reason)) {
                 throw ValidationException::withMessages(["payouts.$i.reason" => 'Укажите причину уменьшения выплаты.']);
             }
             $sum += $amount;
             $rows[$i]['commission_amount'] = $amount / 100;
             $audit[] = ['agent_id' => $item['agent_id'], 'team' => $item['team'], 'before' => $item['amount'],
-                'after' => $amount, 'reason' => $amount < $item['limit'] ? $reason : ''];
+                'after' => $amount, 'penalty' => $penalty, 'reason' => $amount < $item['limit'] ? $reason : ''];
         }
         if ($sum !== $pool) {
             throw ValidationException::withMessages(['participants' => 'Итог не совпадает с выплатами участникам.']);
