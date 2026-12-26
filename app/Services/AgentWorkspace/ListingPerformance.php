@@ -37,7 +37,7 @@ final class ListingPerformance
         }
         BranchVisibility::records($query, 'properties');
         $columns = array_intersect(['id', 'agent_id', 'created_by', 'sale_agent_id', 'sale_user_id',
-            'moderation_status', 'sold_at', 'deal_fx_rate', 'company_commission_amount', 'company_commission_currency'], Schema::getColumnListing('properties'));
+            'moderation_status', 'sold_at', 'sale_commission_participants', 'deal_fx_rate', 'company_commission_amount', 'company_commission_currency'], Schema::getColumnListing('properties'));
         $properties = $query->get(array_values($columns));
         $participants = Schema::hasTable('property_agent_sales')
             ? DB::table('property_agent_sales')->whereIn('property_id', $properties->pluck('id'))->orderBy('id')->get()->groupBy('property_id')
@@ -67,14 +67,30 @@ final class ListingPerformance
                 // from the company's income or from the property's asking price.
                 $members = collect([(object) ['agent_id' => $attribution->primarySellerId($property), 'role' => 'main']]);
             }
-            $rows = $members->unique('agent_id')->map(function ($member) use ($users) {
+            // The payroll pivot combines both sides into one amount per employee.
+            $teams = [];
+            if ($property->moderation_status === 'sold') {
+                $roster = json_decode($property->sale_commission_participants ?? '[]', true);
+                foreach (is_array($roster) ? $roster : [] as $entry) {
+                    if (isset($entry['agent_id']) && in_array($entry['team'] ?? null, ['sale', 'listing'], true)) {
+                        $teams[(int) $entry['agent_id']][$entry['team']] = true;
+                    }
+                }
+            }
+            $rows = $members->unique('agent_id')->map(function ($member) use ($users, $teams, $closingAgentId, $listingAgentId, $property) {
+                $id = (int) $member->agent_id;
+                $sides = $teams[$id] ?? [];
+                if (! $sides && $property->moderation_status === 'sold') {
+                    if ($id === $closingAgentId) $sides['sale'] = true;
+                    if ($id === $listingAgentId) $sides['listing'] = true;
+                }
                 $amount = $member->agent_commission_amount ?? null;
                 // Participant payouts were entered in somoni, including legacy rows mislabeled USD.
                 $currency = 'TJS';
                 $minor = $this->commissionMinor($amount);
                 $user = $users->get($member->agent_id);
 
-                return ['agent_id' => (int) $member->agent_id, 'role' => $member->role ?? 'assistant',
+                return ['agent_id' => $id, 'teams' => array_keys($sides), 'role' => $member->role ?? 'assistant',
                     'branch_id' => $user?->branch_id, 'branch_group_id' => $user?->branch_group_id,
                     'commission' => $amount === null ? null : (string) $amount, 'currency' => $currency,
                     'credit_minor' => $minor, 'commission_issue' => null];
