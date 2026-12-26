@@ -57,6 +57,30 @@ final class SalePayoutAdjustments
         return $result;
     }
 
+    /** Split each forfeited amount across the opposite side in stable roster order. */
+    private function transfers(array $current, array $input): array
+    {
+        $credits = array_fill(0, count($current), 0);
+        foreach (['sale', 'listing'] as $team) {
+            $forfeited = 0;
+            $recipients = [];
+            foreach ($current as $i => $row) {
+                $penalty = $input[$i]['penalty'] ?? false;
+                if ($row['team'] === $team && $penalty) $forfeited += $row['limit'];
+                if ($row['team'] !== $team && ! $penalty) $recipients[] = $i;
+            }
+            if (! $forfeited) continue;
+            if (! $recipients) {
+                throw ValidationException::withMessages(['payouts' => 'Для переноса выплаты нужен участник другой стороны без штрафа.']);
+            }
+            $count = count($recipients);
+            foreach ($recipients as $rank => $i) {
+                $credits[$i] = intdiv($forfeited, $count) + (int) ($rank < $forfeited % $count);
+            }
+        }
+        return $credits;
+    }
+
     public function apply(Property $sale, array $input, int $pool): array
     {
         $rows = $this->rows($sale);
@@ -64,14 +88,18 @@ final class SalePayoutAdjustments
         if (count($input) !== count($current)) {
             throw ValidationException::withMessages(['payouts' => 'Состав участников изменился. Откройте сделку заново.']);
         }
+        $credits = $this->transfers($current, $input);
         $sum = 0;
         $audit = [];
         foreach ($current as $i => $item) {
             $change = $input[$i];
             $amount = (int) round($change['amount'] * 100);
             $reason = trim($change['reason'] ?? '');
-            if ((int) $change['agent_id'] !== $item['agent_id'] || $change['team'] !== $item['team'] || $amount > $item['limit']) {
+            if ((int) $change['agent_id'] !== $item['agent_id'] || $change['team'] !== $item['team'] || $amount > $item['limit'] + $credits[$i]) {
                 throw ValidationException::withMessages(["payouts.$i.amount" => 'Проверьте участника и исходную сумму выплаты.']);
+            }
+            if ($credits[$i] && $amount !== $item['limit'] + $credits[$i]) {
+                throw ValidationException::withMessages(["payouts.$i.amount" => 'Перенесите выплату оштрафованного участника другой стороне.']);
             }
             $penalty = (bool) ($change['penalty'] ?? false);
             if ($penalty && ($amount !== 0 || $item['limit'] <= 0)) {
@@ -83,7 +111,7 @@ final class SalePayoutAdjustments
             $sum += $amount;
             $rows[$i]['commission_amount'] = $amount / 100;
             $audit[] = ['agent_id' => $item['agent_id'], 'team' => $item['team'], 'before' => $item['amount'],
-                'after' => $amount, 'penalty' => $penalty, 'reason' => $amount < $item['limit'] ? $reason : ''];
+                'after' => $amount, 'transferred_cents' => $credits[$i], 'penalty' => $penalty, 'reason' => $amount < $item['limit'] ? $reason : ''];
         }
         if ($sum !== $pool) {
             throw ValidationException::withMessages(['participants' => 'Итог не совпадает с выплатами участникам.']);
