@@ -370,6 +370,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $base = ['properties.edit', 'properties.deal.manage'];
         $role->forceFill(['permissions' => $base])->save();
         Sanctum::actingAs($actor->fresh());
+        $this->getJson('/api/properties/'.$own->id.'/deposit-agents')->assertForbidden();
         $this->assertFalse($access->capabilities($actor->fresh(), $own)['can_assign_deal_users']);
         $this->postJson('/api/properties/'.$own->id.'/deal', $this->depositPayload(['deposit_user_id' => $other->id]))->assertForbidden();
         $role->forceFill(['permissions' => [...$base, 'properties.deal.assign_users']])->save();
@@ -378,6 +379,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->postJson('/api/properties/'.$own->id.'/deal', $this->depositPayload(['deposit_user_id' => $other->id]))->assertOk();
         $role->forceFill(['permissions' => $base])->save();
         Sanctum::actingAs($actor->fresh());
+        $this->getJson('/api/properties/'.$own->id.'/deposit-agents')->assertForbidden();
         $this->assertFalse($access->capabilities($actor->fresh(), $own)['can_assign_deal_users']);
         $this->postJson('/api/properties/'.$own->id.'/deal', $this->depositPayload(['deposit_user_id' => $other->id]))->assertOk();
         $this->assertSame($other->id, $own->fresh()->deposit_user_id);
@@ -388,6 +390,26 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->postJson('/api/properties/'.$colleague->id.'/deal', $this->salePayload(['sale_user_id' => $other->id]))->assertForbidden();
         $this->postJson('/api/properties/'.$colleague->id.'/deal', $this->salePayload(['sale_user_id' => $actor->id]))->assertOk();
         $this->assertSame($actor->id, $colleague->fresh()->sale_user_id);
+    }
+
+    public function test_agent_can_find_and_save_a_deposit_recipient_from_another_branch(): void
+    {
+        $a = Branch::create(['name' => 'Branch A']);
+        $b = Branch::create(['name' => 'Branch B']);
+        $role = Role::create(['name' => 'Agent', 'slug' => 'agent']);
+        $actor = $this->makeUser($role, $a->id, 'actor');
+        $recipient = $this->makeUser($role, $b->id, 'recipient');
+        $this->makeUser($role, $b->id, 'inactive')->forceFill(['status' => 'inactive'])->save();
+        Property::unsetEventDispatcher();
+        $property = $this->makeProperty($actor, PropertyType::create(['name' => 'Apartment']), PropertyStatus::create(['name' => 'New']));
+        Sanctum::actingAs($actor);
+        $this->getJson("/api/properties/{$property->id}/deposit-agents")->assertOk()->assertJsonCount(2)
+            ->assertJsonFragment(['id' => $recipient->id, 'name' => $recipient->name, 'branch' => ['name' => 'Branch B']])
+            ->assertJsonMissingPath('0.phone')->assertJsonMissingPath('1.phone');
+        $this->postJson("/api/properties/{$property->id}/deal", $this->depositPayload([
+            'deposit_user_id' => $recipient->id,
+        ]))->assertOk();
+        $this->assertSame($recipient->id, $property->fresh()->deposit_user_id);
     }
 
     public function test_agent_can_deposit_or_sell_another_agents_property_from_any_branch_but_can_only_assign_self_as_seller(): void

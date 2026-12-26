@@ -3623,6 +3623,38 @@ class PropertyController extends Controller
         ], 422));
     }
 
+    public function depositAgents(Property $property)
+    {
+        $actor = $this->authorizePropertyDealMutation($property, 'deposit');
+        abort_unless($this->canAssignDealUser($actor), 403);
+
+        // A deposit may be accepted in another branch. Keep assigned-group restrictions.
+        $query = User::query()->activeForSelection();
+        if ($actor->usesAssignedGroupScope()) {
+            $query = app(\App\Support\RopGroupAccess::class)->employees($actor)
+                ->where('users.status', User::STATUS_ACTIVE);
+            if ($property->branch_group_id !== null) {
+                $query->where('users.branch_group_id', $property->branch_group_id);
+            }
+        }
+        foreach (['deleted_at', 'deletion_requested_at'] as $column) {
+            if (Schema::hasColumn('users', $column)) {
+                $query->whereNull('users.'.$column);
+            }
+        }
+
+        $agents = $query->whereHas('role', fn ($roles) => $roles->withPermission('users.subject.public_agent'))
+            ->with('branch:id,name')->orderBy('users.name')->orderBy('users.id')
+            ->get(['users.id', 'users.name', 'users.branch_id'])
+            ->map(fn (User $user) => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'branch' => $user->branch?->only('name'),
+            ]);
+
+        return response()->json($agents)->header('Cache-Control', 'private, no-store');
+    }
+
     public function saveDeal(
         SavePropertyDealRequest $request,
         Property $property

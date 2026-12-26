@@ -181,7 +181,7 @@ class EnsureUserIsNotClient
                 'updateCoOwner' => ['properties.co_owner.manage'],
                 'refreshListingDate' => ['properties.listing_date.refresh'],
                 'logs' => ['properties.history.view'],
-                'saveDeal' => ['properties.deal.manage'],
+                'saveDeal', 'depositAgents' => ['properties.deal.manage'],
                 'matchingClients' => ['properties.matching.view'],
                 default => [],
             };
