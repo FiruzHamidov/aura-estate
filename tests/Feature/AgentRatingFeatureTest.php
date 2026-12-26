@@ -258,7 +258,8 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         }
         Sanctum::actingAs($helper);
         $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
-            ->assertJsonPath('me.score_minor', 25000)->assertJsonPath('me.deal_count', 1)->assertJsonPath('me.rank', 2);
+            ->assertJsonPath('me.score_minor', 25000)->assertJsonPath('me.deal_count', 1)->assertJsonPath('me.rank', 2)
+            ->assertJsonPath('me.closed_count', 0)->assertJsonPath('me.listing_count', 0);
         $this->getJson('/api/agent-ratings?month=2026-11&scope=all')->assertForbidden();
         $this->getJson('/api/agent-ratings?month=2026-11&scope=branch:999')->assertForbidden();
     }
@@ -277,12 +278,15 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         ])]);
         $this->participant($sale, $this->agent, '2500');
         $this->participant($sale, $helper, '800', 'assistant');
-        $snapshot = $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->json('snapshot_id');
+        $snapshot = $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()
+            ->assertJsonPath('rows.0.closed_count', 1)->assertJsonPath('rows.0.listing_count', 1)
+            ->assertJsonPath('rows.1.closed_count', 0)->assertJsonPath('rows.1.listing_count', 1)
+            ->json('snapshot_id');
         $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$snapshot)
             ->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.teams', ['sale', 'listing'])
             ->assertJsonPath('total_minor', 250000);
         $this->getJson('/api/agent-ratings/'.$helper->id.'/breakdown?snapshot_id='.$snapshot)
-            ->assertOk()->assertJsonPath('rows.0.teams', ['listing']);
+            ->assertOk()->assertJsonPath('rows.0.teams', ['listing'])->assertJsonPath('rows.0.is_closer', false);
     }
 
     public function test_listing_and_closing_tabs_follow_actual_attribution_not_participant_role(): void

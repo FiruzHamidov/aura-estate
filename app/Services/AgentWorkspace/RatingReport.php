@@ -54,6 +54,12 @@ final class RatingReport
                     }
                     $id = $participant['agent_id'];
                     $countsAsClosing = $this->listings->recordContribution($agents, $closing, $participant);
+                    // Rental participation counts towards deal_count even for an assistant.
+                    $isCloser = $id === $closing['closing_agent_id'];
+                    if ($isCloser) $agents[$id]['_closed'][$closing['property_id']] = true;
+                    if (in_array('listing', $participant['teams'], true)) {
+                        $agents[$id]['_listed'][$closing['property_id']] = true;
+                    }
                     if ($category === 'offices') {
                         $officeId = (int) ($participant['branch_id'] ?? 0);
                         $offices[$officeId] ??= ['office_id' => $officeId, 'score_minor' => 0, '_deals' => [], '_agents' => [], 'missing_commission_count' => 0];
@@ -73,7 +79,7 @@ final class RatingReport
                         'commission' => $participant['commission'], 'currency' => $participant['currency'],
                         'fx_rate' => $closing['fx_rate'], 'role' => $participant['role'],
                         'credit_minor' => $participant['credit_minor'], 'commission_issue' => $participant['commission_issue'],
-                        'teams' => $participant['teams'], 'counts_as_deal' => $countsAsClosing,
+                        'teams' => $participant['teams'], 'is_closer' => $isCloser, 'counts_as_deal' => $countsAsClosing,
                         'source' => 'listing_participant'];
                 }
             }
@@ -86,6 +92,7 @@ final class RatingReport
                 $rows[] = ['agent_id' => $id, 'name' => $user?->name ?? 'Бывший сотрудник', 'photo' => $user?->photo ?? null,
                     'offices' => array_values(array_map(fn ($b) => $branches[$b] ?? 'Архивный филиал', array_keys($row['_branches']))),
                     'score_minor' => $row['score_minor'], 'deal_count' => count($row['_deals']), 'missing_commission_count' => $row['missing_commission_count'],
+                    'closed_count' => count($row['_closed'] ?? []), 'listing_count' => count($row['_listed'] ?? []),
                     'profile_url' => $user && $user->status === 'active' && in_array($user->role_id, $publicRoles) ? '/about/team/'.$id : null, 'can_view_details' => $actor->hasPermission('agent_rating.details'),
                     'previous_rank' => null, 'delta_rank' => null, 'is_new' => false];
             }
@@ -129,7 +136,7 @@ final class RatingReport
             }
             $excluded = count($incomplete);
             $me = collect($rows)->firstWhere('agent_id', $actor->id) ?? ['agent_id' => $actor->id, 'name' => $actor->name, 'photo' => $actor->photo,
-                'offices' => [], 'score_minor' => 0, 'deal_count' => 0, 'rank' => null, 'shared_rank' => false,
+                'offices' => [], 'score_minor' => 0, 'deal_count' => 0, 'closed_count' => 0, 'listing_count' => 0, 'rank' => null, 'shared_rank' => false,
                 'previous_rank' => null, 'delta_rank' => null, 'is_new' => false, 'profile_url' => null, 'can_view_details' => $actor->hasPermission('agent_rating.details')];
             $overview = $scope !== 'own' && $actor->hasPermission('agent_rating.scope.all') && ! $actor->usesAssignedGroupScope();
             $summary = null;
