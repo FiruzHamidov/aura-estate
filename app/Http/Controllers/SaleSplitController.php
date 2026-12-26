@@ -69,10 +69,11 @@ final class SaleSplitController extends Controller
         $data = $request->validate(['version' => 'required|integer|min:0', 'reset' => 'required|boolean',
             'company' => $money, 'participants' => $money,
             'payouts' => 'sometimes|prohibited_if:reset,true|array|list|min:1',
-            'payouts.*' => 'array:agent_id,team,amount,reason',
+            'payouts.*' => 'array:agent_id,team,amount,reason,penalty',
             'payouts.*.agent_id' => 'required|integer|min:1',
             'payouts.*.team' => 'required|in:sale,listing',
             'payouts.*.amount' => ['required', ...$money],
+            'payouts.*.penalty' => 'sometimes|boolean',
             'payouts.*.reason' => 'nullable|string|max:1000',
         ]);
 

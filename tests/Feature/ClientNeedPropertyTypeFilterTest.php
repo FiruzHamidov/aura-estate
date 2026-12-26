@@ -1542,6 +1542,45 @@ class ClientNeedPropertyTypeFilterTest extends TestCase
         $this->assertEqualsCanonicalizing($expectedIds, array_column($response->json('data'), 'id'));
     }
 
+    public function test_catalog_excludes_deal_buyers_across_lists_and_rechecks_stale_claims(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        Sanctum::actingAs($agent);
+        $other = $this->unattendedClient($branch, $agent, 'Other');
+        DB::table('properties')->insert(['buyer_client_id' => $other->id, 'deal_status' => 'rented']);
+        foreach (['deposit', 'sold', 'sold_by_owner'] as $state) {
+            foreach (['deal_status', 'moderation_status'] as $field) {
+                $buyer = $this->unattendedClient($branch, $agent, 'Buyer '.$field.$state);
+                DB::table('properties')->insert(['buyer_client_id' => $buyer->id, $field => $state]);
+                $this->postJson('/api/client-catalog/'.$buyer->id.'/claim')->assertConflict();
+                $this->postJson('/api/client-catalog/'.$buyer->id.'/notes', ['note' => 'No'])->assertConflict();
+                $this->catalogNeed($buyer, 1200000);
+                $this->catalogNeed($buyer, 300000);
+                $this->postJson('/api/client-catalog/'.$buyer->id.'/claim')->assertConflict();
+                $this->assertNotNull($buyer->fresh());
+            }
+        }
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertExactJson([
+            'total' => 1, 'lists' => ['agents' => 0, 'interns' => 0, 'unattended' => 1],
+        ]);
+        $this->getJson('/api/client-catalog?list=unattended')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $other->id);
+    }
+
+    public function test_quick_created_deal_buyers_stay_out_of_catalog_before_the_property_is_saved(): void
+    {
+        [$agent, $branch] = $this->prepareAgentContext();
+        Sanctum::actingAs($agent);
+        foreach (['deposit', 'sold'] as $purpose) {
+            $id = $this->postJson('/api/clients', ['contact_kind' => 'buyer', 'full_name' => 'Buyer '.$purpose,
+                'phone' => '+992'.(++$this->phoneCounter), 'buyer_purpose' => $purpose,
+                'branch_id' => $branch->id, 'responsible_agent_id' => $agent->id])->assertCreated()->json('id');
+            DB::table('clients')->where('id', $id)->update(['created_at' => now()->subDays(30)]);
+            $this->assertTrue(Client::findOrFail($id)->status === 'active');
+            $this->postJson('/api/client-catalog/'.$id.'/claim')->assertConflict();
+        }
+        $this->getJson('/api/client-catalog/counts')->assertOk()->assertJsonPath('total', 0);
+    }
+
     public function test_catalog_excludes_owners_including_both_contacts_and_deleted_properties(): void
     {
         [$agent, $branch] = $this->prepareAgentContext();
