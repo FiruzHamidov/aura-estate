@@ -517,6 +517,14 @@ class PropertyController extends Controller
             ] : null;
             $refreshState = $this->listingDateRefreshState($property);
             $payload['capabilities'] = $this->propertyCapabilities($authUser, $property, $refreshState);
+            if ($authUser && ! \App\Support\ClientPresentation::enabled() && $this->moderationAccess->canCompleteRental($authUser, $property)) {
+                $payload['capabilities']['can_complete_rental'] = true;
+                $payload['rental_agents'] = $this->moderationAccess->rentalAgents($property)->orderBy('name')->toBase()->get(['id', 'name']);
+                $payload['moderation_version'] = $property->moderation_version;
+                $payload['company_commission_amount'] = $property->company_commission_amount;
+                $payload['company_commission_currency'] = $property->company_commission_currency;
+                $payload['sale_user_id'] = $property->sale_user_id;
+            }
             if ($payload['capabilities']['can_adjust_sale_split'] && ! \App\Support\ClientPresentation::enabled()) {
                 $payload['sale_split_rows'] = app(\App\Services\SalePayoutAdjustments::class)->present($property);
                 $payload['moderation_version'] = $property->moderation_version;
@@ -3757,6 +3765,10 @@ class PropertyController extends Controller
                 if ($request->has($field)) {
                     $payload[$field] = $request->input($field);
                 }
+            }
+            if ($request->deal_status === 'rented' && $locked->moderation_status === 'rented' && $locked->received_commission_amount === null) {
+                abort_if($request->has('received_commission_amount') || $request->has('agents'), 403, 'Используйте дополнение комиссии аренды.');
+                unset($payload['company_commission_amount'], $payload['company_commission_currency']);
             }
             // Historical rentals stored only the company's income. Do not split
             // that net value again when editing a legacy contract.

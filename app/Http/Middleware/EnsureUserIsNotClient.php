@@ -39,7 +39,8 @@ class EnsureUserIsNotClient
             return $next($request);
         }
 
-        if ($action === \App\Http\Controllers\SaleSplitController::class.'@store') {
+        if (in_array($action, [\App\Http\Controllers\SaleSplitController::class.'@store',
+            \App\Http\Controllers\SaleSplitController::class.'@completeRental'], true)) {
             abort_unless($user?->hasPermission('properties.sale.adjust_split'), 403);
             return $next($request);
         }

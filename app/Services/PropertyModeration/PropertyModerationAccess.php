@@ -32,8 +32,28 @@ final class PropertyModerationAccess
 
     public function canAdjustSaleSplit(User $user, Property $sale): bool
     {
-        if ($sale->moderation_status !== 'sold' || ! $sale->sale_commission_policy
-            || ! in_array($user->role?->slug, ['accountant', 'admin', 'superadmin'], true)
+        return $sale->moderation_status === 'sold' && $sale->sale_commission_policy && $this->canAdjustCommission($user, $sale);
+    }
+
+    public function canCompleteRental(User $user, Property $property): bool
+    {
+        return $property->moderation_status === 'rented' && $property->received_commission_amount === null
+            && $this->canAdjustCommission($user, $property);
+    }
+
+    public function rentalAgents(Property $property): Builder
+    {
+        return User::query()->where(function ($query) use ($property) {
+            $query->where(fn ($staff) => $staff->activeForSelection()
+                ->when($property->branch_id, fn ($q, $branch) => $q->where('branch_id', $branch))
+                ->whereHas('role', fn ($role) => $role->withPermission('users.subject.public_agent')))
+                ->orWhereIn('id', array_filter([$property->sale_user_id, $property->agent_id]));
+        });
+    }
+
+    private function canAdjustCommission(User $user, Property $sale): bool
+    {
+        if (! in_array($user->role?->slug, ['accountant', 'admin', 'superadmin'], true)
             || ! $user->hasPermission('properties.sale.adjust_split')
             || (! $this->canViewClosedProperty($user, $sale) && ! $this->canEdit($user, $sale))) {
             return false;
