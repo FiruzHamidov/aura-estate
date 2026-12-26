@@ -982,7 +982,10 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertDatabaseCount('property_agent_sales', 0);
     }
 
-    public function test_accountant_completes_legacy_rental_preserving_actual_income(): void
+    #[\PHPUnit\Framework\Attributes\TestWith(['accountant'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['admin'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['superadmin'])]
+    public function test_authorized_staff_complete_legacy_rental_preserving_actual_income(string $role): void
     {
         [$actor, $property] = $this->workflowFixture();
         (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
@@ -995,8 +998,12 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
             'agents' => [['agent_id' => $actor->id, 'commission_amount' => 1000]]];
         Sanctum::actingAs($this->makeUser(Role::create(['name' => 'Agent', 'slug' => 'agent']), $actor->branch_id, 'agent'));
         $this->postJson($endpoint, $data)->assertForbidden();
-        Sanctum::actingAs($this->makeUser(Role::create(['name' => 'Accountant', 'slug' => 'accountant']), $actor->branch_id, 'accountant'));
-        $this->getJson($url)->assertOk()->assertJsonPath('capabilities.can_complete_rental', true);
+        $staff = $role === 'admin' ? $actor : $this->makeUser(
+            Role::create(['name' => ucfirst($role), 'slug' => $role]), $actor->branch_id, $role
+        );
+        Sanctum::actingAs($staff);
+        $this->getJson($url)->assertOk()->assertJsonPath('capabilities.can_complete_rental', true)
+            ->assertJsonPath('moderation_version', 1)->assertJsonStructure(['rental_agents']);
         $this->postJson($endpoint, ['version' => 0] + $data)->assertConflict();
         $this->postJson($endpoint, ['received_commission_amount' => 799] + $data)->assertUnprocessable();
         $this->postJson($endpoint, ['received_commission_amount' => 1900] + $data)->assertUnprocessable();
