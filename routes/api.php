@@ -758,6 +758,8 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
             Route::get('/reports/agents/{agent}/properties', [PropertyReportController::class, 'agentPropertiesReport']);
         });
 
+        Route::get('/properties/{property}/deposit-agents', [PropertyController::class, 'depositAgents']);
+
         Route::post(
             '/properties/{property}/deal',
             [PropertyController::class, 'saveDeal']
