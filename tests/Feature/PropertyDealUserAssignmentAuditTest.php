@@ -679,8 +679,10 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         Sanctum::actingAs($first);
         $this->getJson($url)->assertForbidden();
         $this->postJson($url, $data)->assertForbidden();
-        Sanctum::actingAs($this->makeUser(Role::create(['name'=>'Accountant','slug'=>'accountant']), $admin->branch_id, 'cashier'));
-        $this->getJson($url)->assertOk()->assertJsonPath('published', true);
+        $cashier = $this->makeUser(Role::create(['name'=>'Accountant','slug'=>'accountant']), $admin->branch_id, 'cashier');
+        $superadmin = $this->makeUser(Role::create(['name'=>'Superadmin','slug'=>'superadmin']), $admin->branch_id, 'chief');
+        Sanctum::actingAs($cashier);
+        $this->getJson($url)->assertOk()->assertJsonStructure(['agents', 'payments']);
         $this->postJson($url, ['company_minor'=>70001] + $data)->assertUnprocessable();
         $id = $this->postJson($url, $data)->assertCreated()->json('id');
         $this->postJson($url, $data)->assertOk()->assertJsonPath('id', $id);
@@ -688,12 +690,19 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->getJson($url)->assertJsonCount(1, 'payments')->assertJsonCount(2, 'payments.0.agents');
         $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid(), 'agents'=>[], 'company_minor'=>100001] + $data)->assertCreated();
         $this->getJson($url)->assertJsonCount(2, 'payments');
-        $property->forceFill(['publication_status'=>'archived'])->saveQuietly();
-        $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid()] + $data)->assertUnprocessable();
         Sanctum::actingAs($admin);
         $this->postJson("$url/$id/void", [])->assertUnprocessable();
         $this->postJson("$url/$id/void", ['reason'=>'Ошибка ввода'])->assertNoContent();
         $this->getJson($url)->assertJsonPath('payments.1.void_reason', 'Ошибка ввода');
+        foreach (['deposit', 'sold', 'rented', 'denied', 'approved'] as $status) {
+            $property->forceFill(['publication_status'=>'archived', 'moderation_status'=>$status])->saveQuietly();
+            foreach ([$admin, $cashier, $superadmin] as $staff) {
+                Sanctum::actingAs($staff);
+                $this->getJson($url)->assertOk()->assertJsonStructure(['agents', 'payments']);
+                $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid()] + $data)->assertCreated();
+                $this->assertSame($status, $property->refresh()->moderation_status);
+            }
+        }
     }
 
     private function workflowFixture(): array

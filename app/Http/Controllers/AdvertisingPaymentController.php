@@ -5,7 +5,6 @@ namespace App\Http\Controllers;
 use App\Models\Property;
 use App\Models\User;
 use App\Services\GroupAccess\PropertyWriteLock;
-use App\Services\PropertyModeration\PropertyModerationService;
 use App\Support\ClientPresentation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 final class AdvertisingPaymentController extends Controller
 {
-    public function __construct(private PropertyWriteLock $lock, private PropertyModerationService $moderation) {}
+    public function __construct(private PropertyWriteLock $lock) {}
 
     private function authorizePayment(User $user): void
     {
@@ -32,7 +31,6 @@ final class AdvertisingPaymentController extends Controller
     public function index(Request $request, Property $property)
     {
         $this->authorizePayment($request->user());
-        $published = $this->moderation->isPublic($property);
         $rows = DB::table('advertising_payments')->where('property_id', $property->id)
             ->orderByDesc('paid_on')->orderByDesc('id')->get();
         $payouts = DB::table('advertising_payouts as a')->leftJoin('users as u', 'u.id', '=', 'a.agent_id')
@@ -45,8 +43,8 @@ final class AdvertisingPaymentController extends Controller
             $row->voided_by_name = $names->get($row->voided_by);
         }
 
-        return response()->json(['published' => $published, 'payments' => $rows,
-            'agents' => $published ? $this->agents()->orderBy('name')->get(['id', 'name'])->toBase()->map->only(['id', 'name']) : []])
+        return response()->json(['payments' => $rows,
+            'agents' => $this->agents()->orderBy('name')->get(['id', 'name'])->toBase()->map->only(['id', 'name'])])
             ->header('Cache-Control', 'private, no-store');
     }
 
@@ -80,7 +78,6 @@ final class AdvertisingPaymentController extends Controller
 
                 return response()->json(['id' => $existing->id]);
             }
-            abort_unless($this->moderation->isPublic($property), 422, 'Оплата доступна только для опубликованных объявлений.');
             abort_unless($this->agents()->whereKey($ids)->count() === count($ids), 422, 'Проверьте выбранных агентов.');
             $owner = User::find($property->agent_id ?: $property->created_by);
             $branch = $property->branch_id ?? $owner?->branch_id;
