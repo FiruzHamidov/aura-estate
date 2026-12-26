@@ -164,6 +164,11 @@ class KpiConsistencyFeatureTest extends TestCase
             self::assertSame($active, $metrics['active_deposits']['value']);
             self::assertCount($received, collect($rows)->pluck('deposit_records')->collapse());
         }
+        $filtered = collect($this->getJson('/api/agent-dashboard?month=2026-10&branch_id='.$branch->id.'&branch_group_id='.$group->id)
+            ->assertOk()->json('metrics'))->keyBy('key');
+        self::assertSame(2, $filtered['deposits']['value']);
+        self::assertSame(1, $filtered['active_deposits']['value']);
+        self::assertSame(0, $filtered['cancelled_deposits']['value']);
         $this->getJson($url.'&agent_id='.$agent->id)->assertOk()->assertJsonPath('totals.deposits', 2);
         $this->getJson($url.'&include_inactive=1')->assertOk()->assertJsonPath('totals.deposits', 4);
         Sanctum::actingAs($agent);

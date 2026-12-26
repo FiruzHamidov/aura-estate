@@ -2,6 +2,8 @@
 
 namespace App\Services\AgentWorkspace;
 
+use App\Models\Branch;
+use App\Models\BranchGroup;
 use App\Models\User;
 use App\Services\KpiModuleService;
 use Carbon\Carbon;
@@ -13,7 +15,7 @@ final class AgentDashboard
 {
     public function __construct(private ListingPerformance $listings, private RatingAccess $access) {}
 
-    public function get(User $actor, string $month, string $kind): array
+    public function get(User $actor, string $month, string $kind, ?int $branchId = null, ?int $groupId = null): array
     {
         abort_unless($actor->hasPermission('kpi.reports.view'), 403);
         $accountingOverview = $actor->hasRole('accountant')
@@ -22,6 +24,26 @@ final class AgentDashboard
         $overview = ! $actor->usesAssignedGroupScope()
             && ($accountingOverview || $actor->hasPermission('agent_rating.scope.all'));
         $companyIncome = $overview && ($accountingOverview || in_array($actor->role?->slug, ['admin', 'superadmin'], true));
+        $branches = $groups = collect();
+        $scopeLabel = $overview ? 'Вся компания' : 'Ваши результаты';
+        $staff = null;
+        if ($overview) {
+            $branches = Branch::query()->orderBy('name')->get(['id', 'name'])->keyBy('id');
+            $groups = BranchGroup::query()->whereIn('branch_id', $branches->keys())
+                ->orderBy('name')->get(['id', 'name', 'branch_id'])->keyBy('id');
+        }
+        if ($groupId !== null) {
+            $group = $groups->get($groupId);
+            abort_unless($group && ($branchId === null || $branchId === (int) $group->branch_id), 403, 'Группа недоступна в выбранном филиале.');
+            $branchId = (int) $group->branch_id;
+        }
+        if ($branchId !== null) {
+            abort_unless($branches->has($branchId), 403, 'Филиал недоступен.');
+            $scopeLabel = $branches[$branchId]->name.($groupId ? ' · '.$groups[$groupId]->name : '');
+            $staff = DB::table('users')->where('branch_id', $branchId)
+                ->when($groupId, fn ($q) => $q->where('branch_group_id', $groupId))
+                ->pluck('id')->flip();
+        }
         $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
         $next = $start->addMonth();
         $now = CarbonImmutable::now('Asia/Dushanbe');
@@ -54,6 +76,12 @@ final class AgentDashboard
             $definitions['cancelled_deposits'] = ['label' => 'Отменено залогов', 'unit' => 'count',
                 'method' => 'По дате отмены из отчёта об отменённых залогах. Повторные отмены учитываются отдельно. Исключены продажи тому же покупателю.'];
         }
+        if ($staff !== null) {
+            $definitions['deals']['method'] .= ' По подразделению сотрудника, закрывшего сделку.';
+            $definitions['revenue']['method'] .= $companyIncome
+                ? ' Доход относится к подразделению сотрудника, закрывшего сделку.'
+                : ' Включены только выплаты участникам выбранного подразделения.';
+        }
         $metrics = [];
         foreach ($definitions as $key => $definition) {
             $metrics[$key] = $definition + ['key' => $key, 'value' => 0, 'status' => 'complete', 'comparison' => null, 'series' => array_fill_keys($days, 0)];
@@ -72,6 +100,12 @@ final class AgentDashboard
             }
             $participants = array_filter($closing['participants'], fn ($p) => $p['agent_id'] &&
                 $this->access->matches($actor, $p, $overview ? 'all' : 'own'));
+            // Attribute the whole deal and company share once, even across teams.
+            $localClosing = $staff === null || $staff->has($closing['closing_agent_id']);
+            if ($companyIncome && ! $localClosing) continue;
+            if ($staff !== null && ! $companyIncome) {
+                $participants = array_filter($participants, fn ($p) => $staff->has($p['agent_id']));
+            }
             if (! $participants) {
                 continue;
             }
@@ -91,7 +125,7 @@ final class AgentDashboard
             $row = ['property_id' => $closing['property_id'], 'kind' => $closing['kind'], 'closed_at' => $closing['closed_at'],
                 'amount_minor' => $amount, 'amount_incomplete' => $missing];
             $details['revenue'][] = $row;
-            if ($closing['kind'] !== 'sale' || collect($participants)->contains('agent_id', $closing['closing_agent_id'])) {
+            if ($localClosing && ($closing['kind'] !== 'sale' || collect($participants)->contains('agent_id', $closing['closing_agent_id']))) {
                 $details['deals'][] = $row;
                 $add('deals', $date);
             }
@@ -113,8 +147,9 @@ final class AgentDashboard
         $toStorage = $end->setTimezone($storageTz)->toDateTimeString();
         $dateOf = fn ($value) => CarbonImmutable::parse($value, $storageTz)->setTimezone('Asia/Dushanbe')->format('Y-m-d');
         $properties = DB::table('properties');
-        if (! $overview) {
-            $properties->whereRaw(app(\App\Services\SalesAttributionService::class)->listingAgentExpression().' = ?', [$actor->id]);
+        if ($staff !== null || ! $overview) {
+            $owner = app(\App\Services\SalesAttributionService::class)->listingAgentExpression();
+            $properties->whereIn(DB::raw($owner), $staff?->keys() ?? [$actor->id]);
         }
         if (Schema::hasColumn('properties', 'deleted_at')) {
             $properties->whereNull('deleted_at');
@@ -145,6 +180,9 @@ final class AgentDashboard
                 $start->toDateString(), $lastDay->toDateString(), recipient: $overview ? null : $actor->id,
                 offer: match ($kind) {'rental' => 'rent', 'sale' => 'sale', default => null},
             );
+            if ($staff !== null) {
+                $records = $records->filter(fn ($record) => $staff->has($record['recipient']));
+            }
             foreach ($records as $record) {
                 $add('deposits', $record['date']);
                 if ($record['status'] === 'deposit') $add('active_deposits', $record['date']);
@@ -162,6 +200,8 @@ final class AgentDashboard
                 'date_from' => $start->toDateString(), 'date_to' => $lastDay->toDateString(),
             ]);
             foreach ($events as $event) {
+                if ($branchId && (int) $event->branch_id !== $branchId) continue;
+                if ($groupId && (int) $event->branch_group_id !== $groupId) continue;
                 $offer = json_decode($event->snapshot, true)['property']['offer_type'] ?? null;
                 if ($kind === 'all' || $offer === ($kind === 'rental' ? 'rent' : 'sale')) {
                     $add('cancelled_deposits', $dateOf($event->cancelled_at));
@@ -170,7 +210,10 @@ final class AgentDashboard
         }
         if (Schema::hasTable('bookings')) {
             $bookings = DB::table('bookings')->where('status', 'completed')->where('start_time', '>=', $fromStorage)->where('start_time', '<', $toStorage)
-                ->when(! $overview, fn ($q) => $q->where(fn ($q) => $q->where('agent_id', $actor->id)->orWhere('co_agent_id', $actor->id)));
+                ->when($staff !== null || ! $overview, function ($query) use ($staff, $actor) {
+                    $ids = $staff?->keys() ?? [$actor->id];
+                    $query->where(fn ($q) => $q->whereIn('agent_id', $ids)->orWhereIn('co_agent_id', $ids));
+                });
             if ($kind !== 'all') {
                 $bookings->whereIn('property_id', DB::table('properties')->where('offer_type', $kind === 'rental' ? 'rent' : 'sale')->select('id'));
             }
@@ -201,6 +244,7 @@ final class AgentDashboard
         }
 
         return ['month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
-            'scope' => $overview ? 'all' : 'own', 'scope_label' => $overview ? 'Вся компания' : 'Ваши результаты', 'data_source' => 'listing_participants', 'agent_id' => $actor->id, 'metrics' => array_values($metrics), 'goals' => $goals, 'can_view_rating' => $actor->hasPermission('agent_rating.view')];
+            'branches' => $branches->values(), 'groups' => $groups->values(), 'branch_id' => $branchId, 'branch_group_id' => $groupId,
+            'scope' => $groupId ? 'group' : ($branchId ? 'branch' : ($overview ? 'all' : 'own')), 'scope_label' => $scopeLabel, 'data_source' => 'listing_participants', 'agent_id' => $actor->id, 'metrics' => array_values($metrics), 'goals' => $goals, 'can_view_rating' => $actor->hasPermission('agent_rating.view')];
     }
 }

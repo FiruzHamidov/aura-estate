@@ -17,6 +17,52 @@ use Illuminate\Support\Str;
 
 final class SaleSplitController extends Controller
 {
+    public function completeRental(Request $request, int $id, SaleCommissionPolicy $policy, PropertyModerationAccess $access)
+    {
+        $money = ['required', 'numeric', 'regex:/^\d{1,12}(\.\d{1,2})?$/'];
+        $data = $request->validate([
+            'version' => 'required|integer|min:0',
+            'received_commission_amount' => $money,
+            'sale_user_id' => 'required|integer|min:1',
+            'agents' => 'required|array|list|min:1|max:100',
+            'agents.*.agent_id' => 'required|integer|min:1|distinct',
+            'agents.*.commission_amount' => $money,
+        ]);
+        DB::transaction(function () use ($request, $id, $policy, $access, $data) {
+            $ids = array_map('intval', array_column($data['agents'], 'agent_id'));
+            [$user, $rental] = app(PropertyWriteLock::class)->acquire($request->user(), $id, $ids);
+            abort_unless($access->canCompleteRental($user, $rental), 403);
+            abort_unless($rental->moderation_version === (int) $data['version'], 409, 'Сделка изменилась. Откройте её заново.');
+            abort_unless($access->rentalAgents($rental)->whereIn('id', $ids)->count() === count($ids), 403);
+            $closer = (int) $data['sale_user_id'];
+            abort_unless(in_array($closer, $ids, true) && (! $rental->sale_user_id || $closer === (int) $rental->sale_user_id),
+                422, 'Укажите в составе участников сотрудника, закрывшего аренду.');
+            $income = $rental->company_commission_amount;
+            if ($income !== null) {
+                abort_unless($rental->company_commission_currency === 'TJS', 422, 'Проверьте валюту дохода компании.');
+                $rental->sale_commission_policy = json_encode(['fixed_company_cents' => (int) round($income * 100)], JSON_THROW_ON_ERROR);
+            }
+            $rental->received_commission_amount = $data['received_commission_amount'];
+            $rental->received_commission_currency = 'TJS';
+            $rental->sale_user_id = $closer;
+            $rental->sale_commission_participants = json_encode(array_map(fn ($row) => [
+                'agent_id' => (int) $row['agent_id'], 'role' => (int) $row['agent_id'] === $closer ? 'main' : 'assistant',
+                'commission_amount' => $row['commission_amount'], 'commission_currency' => 'TJS',
+            ], $data['agents']), JSON_THROW_ON_ERROR);
+            $policy->prepare($rental);
+            $policy->validateParticipants($rental, required: true);
+            if (count($ids) === 1) $rental->sale_commission_participants = null;
+            $rental->moderation_version++;
+            $rental->save();
+            $policy->syncParticipants($rental);
+            app(ResultFactService::class)->record($rental, 'rental-commission-'.Str::uuid(), $user->id, financialChangeOnly: true);
+            app(PropertyModerationService::class)->auditPropertyEvent($rental, $user, 'rental_commission_completed',
+                ['previous_income' => $income, 'received' => $rental->received_commission_amount, 'participants' => $ids]);
+        }, 3);
+
+        return response()->noContent();
+    }
+
     public function store(Request $request, int $id, SaleCommissionPolicy $policy, PropertyModerationAccess $access)
     {
         $money = ['required_unless:reset,true', 'numeric', 'regex:/^\d{1,12}(\.\d{1,2})?$/'];

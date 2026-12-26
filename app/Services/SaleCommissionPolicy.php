@@ -40,6 +40,12 @@ final class SaleCommissionPolicy
         $company = $total === null ? null : BigDecimal::of((string) $total)
             ->multipliedBy((string) $rates['company_percent'])
             ->dividedBy((string) $rates['total_percent'], 2, RoundingMode::HALF_UP)->toFloat();
+        if (isset($rates['fixed_company_cents']) && ($rates['kind'] ?? null) === 'rental') {
+            $company = $rates['fixed_company_cents'] / 100;
+            if ($total === null || $total < $company) {
+                throw ValidationException::withMessages(['received_commission_amount' => 'Комиссия меньше сохранённого дохода компании или не указан курс.']);
+            }
+        }
         $pool = $total === null ? null : round($total - $company, 2);
         if (isset($rates['dispute'])) {
             $company = $rates['dispute']['company_cents'] / 100;
@@ -142,7 +148,10 @@ final class SaleCommissionPolicy
             if (! $property->sale_commission_policy && ! $property->isDirty('received_commission_amount')
                 && ! $property->isDirty('moderation_status')) return;
             if ($property->received_commission_amount === null) return;
-            $property->sale_commission_policy = json_encode(self::RENTAL, JSON_THROW_ON_ERROR);
+            $rates = self::RENTAL;
+            $fixed = $this->rates($property)['fixed_company_cents'] ?? null;
+            if ($fixed !== null) $rates['fixed_company_cents'] = $fixed;
+            $property->sale_commission_policy = json_encode($rates, JSON_THROW_ON_ERROR);
         } elseif ($property->moderation_status === 'sold') {
             if (($this->rates($property)['kind'] ?? null) === 'rental') $property->sale_commission_policy = null;
         } else {

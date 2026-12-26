@@ -929,6 +929,55 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertDatabaseCount('property_agent_sales', 0);
     }
 
+    public function test_accountant_completes_legacy_rental_preserving_actual_income(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $property->forceFill(['offer_type' => 'rent', 'moderation_status' => 'rented', 'deal_status' => 'rented',
+            'sold_at' => now(), 'sale_user_id' => $actor->id, 'company_commission_amount' => 800,
+            'company_commission_currency' => 'TJS'])->saveQuietly();
+        $url = '/api/properties/'.$property->id;
+        $endpoint = $url.'/rental-commission';
+        $data = ['version' => 1, 'received_commission_amount' => 1800, 'sale_user_id' => $actor->id,
+            'agents' => [['agent_id' => $actor->id, 'commission_amount' => 1000]]];
+        Sanctum::actingAs($this->makeUser(Role::create(['name' => 'Agent', 'slug' => 'agent']), $actor->branch_id, 'agent'));
+        $this->postJson($endpoint, $data)->assertForbidden();
+        Sanctum::actingAs($this->makeUser(Role::create(['name' => 'Accountant', 'slug' => 'accountant']), $actor->branch_id, 'accountant'));
+        $this->getJson($url)->assertOk()->assertJsonPath('capabilities.can_complete_rental', true);
+        $this->postJson($endpoint, ['version' => 0] + $data)->assertConflict();
+        $this->postJson($endpoint, ['received_commission_amount' => 799] + $data)->assertUnprocessable();
+        $this->postJson($endpoint, ['received_commission_amount' => 1900] + $data)->assertUnprocessable();
+        $this->postJson($endpoint, $data)->assertNoContent();
+        $this->postJson($endpoint, $data)->assertForbidden();
+        $property->refresh();
+        $this->assertEquals(800, $property->company_commission_amount);
+        $this->assertEquals(1800, $property->received_commission_amount);
+        $this->assertEquals(1000, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+        app(\App\Services\SaleCommissionPolicy::class)->prepare($property);
+        $this->assertEquals(800, $property->company_commission_amount);
+    }
+
+    public function test_legacy_rental_without_income_requires_a_closer_and_balanced_payouts(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $property->forceFill(['offer_type' => 'rent', 'moderation_status' => 'rented', 'deal_status' => 'rented',
+            'sold_at' => now(), 'company_commission_amount' => null, 'sale_user_id' => null])->saveQuietly();
+        $url = '/api/properties/'.$property->id;
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 1, 'deal_status' => 'rented',
+            'received_commission_amount' => 1000, 'received_commission_currency' => 'TJS']))->assertForbidden();
+        $agent = $this->makeUser(Role::create(['name' => 'Agent', 'slug' => 'agent']), $actor->branch_id, 'agent');
+        $data = ['version' => 1, 'received_commission_amount' => '1000.01', 'agents' => [
+            ['agent_id' => $agent->id, 'commission_amount' => '500.01'],
+            ['agent_id' => $actor->id, 'commission_amount' => '100.00'],
+        ]];
+        $this->postJson($url.'/rental-commission', $data)->assertUnprocessable();
+        $this->postJson($url.'/rental-commission', ['sale_user_id' => $agent->id] + $data)->assertNoContent();
+        $this->assertEquals(400, $property->refresh()->company_commission_amount);
+        $this->assertEquals($agent->id, $property->sale_user_id);
+        $this->assertEquals(600.01, $property->saleAgents()->sum('agent_commission_amount'));
+    }
+
     public function test_rental_manual_split_is_validated_and_preserved(): void
     {
         [$actor, $property] = $this->workflowFixture();
