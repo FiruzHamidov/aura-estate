@@ -2,10 +2,13 @@
 
 namespace App\Services\AgentWorkspace;
 
+use App\Models\Booking;
 use App\Models\Branch;
 use App\Models\BranchGroup;
 use App\Models\User;
 use App\Services\KpiModuleService;
+use App\Support\ClientPresentation;
+use App\Support\RopGroupAccess;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -89,12 +92,12 @@ final class AgentDashboard
         foreach (['objects', 'contracts', 'deposits', 'active_deposits', 'shows'] as $key) {
             $metrics[$key]['events'] = [];
         }
-        $add = function (string $metric, string $date, int $value = 1, ?int $propertyId = null) use (&$metrics) {
+        $add = function (string $metric, string $date, int $value = 1, ?int $propertyId = null, array $details = []) use (&$metrics) {
             if (array_key_exists($date, $metrics[$metric]['series'])) {
                 $metrics[$metric]['series'][$date] += $value;
                 $metrics[$metric]['value'] += $value;
                 if (isset($metrics[$metric]['events'])) {
-                    $metrics[$metric]['events'][] = ['property_id' => $propertyId, 'date' => $date];
+                    $metrics[$metric]['events'][] = ['property_id' => $propertyId, 'date' => $date] + $details;
                 }
             }
         };
@@ -233,7 +236,9 @@ final class AgentDashboard
             }
         }
         if (Schema::hasTable('bookings')) {
-            $bookings = DB::table('bookings')->where('status', 'completed')->where('start_time', '>=', $fromStorage)->where('start_time', '<', $toStorage)
+            $bookings = DB::table('bookings')->where('status', 'completed')
+                ->where('start_time', '>=', $start->utc()->toDateTimeString())
+                ->where('start_time', '<', $end->utc()->toDateTimeString())
                 ->when($staff !== null || ! $overview, function ($query) use ($staff, $actor) {
                     $ids = $staff?->keys() ?? [$actor->id];
                     $query->where(fn ($q) => $q->whereIn('agent_id', $ids)->orWhereIn('co_agent_id', $ids));
@@ -242,8 +247,18 @@ final class AgentDashboard
                 $bookings->whereIn('property_id', DB::table('properties')->where('offer_type', $kind === 'rental' ? 'rent' : 'sale')->select('id'));
             }
             \App\Support\BranchVisibility::records($bookings, 'bookings');
-            foreach ($bookings->get(['property_id', 'start_time']) as $booking) {
-                $add('shows', $dateOf($booking->start_time), propertyId: $booking->property_id);
+            // Booking timestamps are stored in UTC regardless of the application timezone.
+            $events = $bookings->orderByDesc('start_time')->orderByDesc('id')->get(['id', 'property_id', 'start_time']);
+            $visible = $this->visibleShows($actor, $events->pluck('id')->all());
+            foreach ($events as $event) {
+                $local = CarbonImmutable::parse($event->start_time, 'UTC')->setTimezone('Asia/Dushanbe');
+                $show = $visible->get($event->id);
+                $add('shows', $local->toDateString(), propertyId: $event->property_id, details: $show ? [
+                    'time' => $local->format('H:i'),
+                    'agent_name' => $show->agent?->name,
+                    'co_agent_name' => $show->coAgent?->name,
+                    'client_name' => trim((string) $show->client_name) ?: ($show->client?->full_name ?: $show->legacyClientUser?->name),
+                ] : ['restricted' => true]);
             }
         } else {
             $metrics['shows']['status'] = 'unavailable';
@@ -270,5 +285,37 @@ final class AgentDashboard
         return ['advertising'=>$advertising, 'cancellations'=>$cancellations, 'month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
             'branches' => $branches->values(), 'groups' => $groups->values(), 'branch_id' => $branchId, 'branch_group_id' => $groupId,
             'scope' => $groupId ? 'group' : ($branchId ? 'branch' : ($overview ? 'all' : 'own')), 'scope_label' => $scopeLabel, 'data_source' => 'listing_participants', 'agent_id' => $actor->id, 'metrics' => array_values($metrics), 'goals' => $goals, 'can_view_rating' => $actor->hasPermission('agent_rating.view')];
+    }
+
+    // Keep KPI counts intact when the actor has narrower access to the booking calendar.
+    private function visibleShows(User $actor, array $ids): \Illuminate\Support\Collection
+    {
+        if (!$ids || ClientPresentation::enabled()) {
+            return collect();
+        }
+        $query = Booking::query()->whereKey($ids);
+        $assigned = $actor->usesAssignedGroupScope();
+        if ($assigned) {
+            app(RopGroupAccess::class)->scope($query, $actor, 'bookings.branch_group_id');
+        }
+        if (!$actor->hasPermission('bookings.scope.all')) {
+            if ($actor->hasPermission('bookings.scope.agent')) {
+                $employees = [$actor->id];
+            } elseif ($actor->hasPermission('bookings.scope.branch') && $assigned) {
+                $employees = null; // Assigned groups already constrain this scope.
+            } elseif ($actor->hasPermission('bookings.scope.branch') && $actor->branch_id) {
+                $employees = User::where('branch_id', $actor->branch_id)->select('id');
+            } elseif ($actor->hasPermission('bookings.scope.group') && $actor->branch_group_id) {
+                $employees = User::where('branch_group_id', $actor->branch_group_id)->select('id');
+            } else {
+                return collect();
+            }
+            if ($employees !== null) {
+                $query->where(fn ($q) => $q->whereIn('agent_id', $employees)->orWhereIn('co_agent_id', $employees));
+            }
+        }
+
+        return $query->with(['agent:id,name', 'coAgent:id,name', 'client:id,full_name', 'legacyClientUser:id,name'])
+            ->get(['id', 'agent_id', 'co_agent_id', 'client_name', 'crm_client_id', 'client_id'])->keyBy('id');
     }
 }
