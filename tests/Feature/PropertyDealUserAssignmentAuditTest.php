@@ -785,30 +785,54 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
 
     public function test_full_penalty_is_scoped_to_one_role_and_requires_a_reason(): void
     {
+        $this->checkPenaltyTransfer(true);
+    }
+
+    public function test_accountant_transfers_the_full_payout_between_two_employees(): void
+    {
+        $this->checkPenaltyTransfer(false);
+    }
+
+    private function checkPenaltyTransfer(bool $dualRole): void
+    {
         [$actor, $property] = $this->workflowFixture();
         (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
         $url = '/api/properties/'.$property->id;
+        $seller = $dualRole ? $actor : $this->makeUser($actor->role, $actor->branch_id, 'seller');
         $rows = [];
         foreach (['sale', 'listing'] as $team) {
-            $rows[] = ['agent_id' => $actor->id, 'team' => $team, 'role' => 'main', 'commission_amount' => 1250];
+            $rows[] = ['agent_id' => $team === 'sale' ? $seller->id : $actor->id, 'team' => $team, 'role' => 'main', 'commission_amount' => 1250];
         }
-        $this->postJson($url.'/deal', $this->salePayload(['version' => 1, 'sale_user_id' => $actor->id,
+        $this->postJson($url.'/deal', $this->salePayload(['version' => 1, 'sale_user_id' => $seller->id,
             'received_commission_amount' => 5000, 'received_commission_currency' => 'TJS', 'agents' => $rows]))->assertOk();
         $this->postJson($url.'/sale-split', ['version' => 2, 'reset' => false, 'company' => 3750, 'participants' => 1250])->assertNoContent();
+        $accountant = $this->makeUser(Role::create(['name' => 'Accountant', 'slug' => 'accountant']), $actor->branch_id, 'accountant');
+        Sanctum::actingAs($accountant);
+        $this->getJson($url)->assertOk()->assertJsonPath('capabilities.can_adjust_sale_split', true)
+            ->assertJsonPath('capabilities.can_manage_deal', false);
         foreach ([0, 1] as $index) {
             $data = ['version' => 3 + $index, 'reset' => false, 'company' => 3750, 'participants' => 625,
-                'payouts' => array_map(fn ($row) => ['agent_id' => $actor->id, 'team' => $row['team'], 'amount' => 625], $rows)];
+                'payouts' => array_map(fn ($row) => ['agent_id' => $row['agent_id'], 'team' => $row['team'], 'amount' => 625], $rows)];
             $data['payouts'][$index]['penalty'] = true;
             $this->postJson($url.'/sale-split', $data)->assertUnprocessable();
             $data['payouts'][$index]['amount'] = 0;
+            $data['payouts'][$index]['reason'] = 'Штраф';
+            $this->postJson($url.'/sale-split', $data)->assertUnprocessable();
+            $data['participants'] = 1250;
+            $data['payouts'][1 - $index]['amount'] = 1250;
+            unset($data['payouts'][$index]['reason']);
             $this->postJson($url.'/sale-split', $data)->assertUnprocessable()->assertJsonValidationErrors("payouts.$index.reason", 'details.errors');
             $data['payouts'][$index]['reason'] = 'Нарушение регламента';
             $this->postJson($url.'/sale-split', $data)->assertNoContent();
             $this->getJson($url)->assertOk()->assertJsonPath("sale_split_rows.$index.penalty", true)
                 ->assertJsonPath("sale_split_rows.$index.amount", 0)->assertJsonPath("sale_split_rows.$index.reason", 'Нарушение регламента')
-                ->assertJsonPath('sale_split_rows.'.(1 - $index).'.amount', 62500);
+                ->assertJsonPath('sale_split_rows.'.(1 - $index).'.amount', 125000)
+                ->assertJsonPath('sale_split_rows.'.(1 - $index).'.limit', 62500);
             $this->assertEquals(3750, $property->refresh()->company_commission_amount);
-            $this->assertEquals(625, $property->saleAgents()->sole()->pivot->agent_commission_amount);
+            $payments = $property->saleAgents()->get()->keyBy('id');
+            $this->assertEquals(1250, $payments[$rows[1 - $index]['agent_id']]->pivot->agent_commission_amount);
+            if (! $dualRole) $this->assertEquals(0, $payments[$rows[$index]['agent_id']]->pivot->agent_commission_amount);
+            $this->assertEquals(0, json_decode($property->sale_commission_policy, true)['dispute']['remaining_cents']);
         }
     }
 
