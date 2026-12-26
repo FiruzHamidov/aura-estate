@@ -53,10 +53,7 @@ final class RatingReport
                         $invalidFx[$closing['property_id']] = true;
                     }
                     $id = $participant['agent_id'];
-                    $agents[$id] ??= ['agent_id' => $id, 'score_minor' => 0, '_deals' => [], '_branches' => [], 'missing_commission_count' => 0];
-                    $agents[$id]['score_minor'] += $participant['credit_minor'] ?? 0;
-                    $agents[$id]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
-                    $countsAsClosing = $closing['kind'] !== 'sale' || $id === $closing['closing_agent_id'];
+                    $countsAsClosing = $this->listings->recordContribution($agents, $closing, $participant);
                     if ($category === 'offices') {
                         $officeId = (int) ($participant['branch_id'] ?? 0);
                         $offices[$officeId] ??= ['office_id' => $officeId, 'score_minor' => 0, '_deals' => [], '_agents' => [], 'missing_commission_count' => 0];
@@ -66,7 +63,6 @@ final class RatingReport
                         $offices[$officeId]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
                     }
                     if ($countsAsClosing) {
-                        $agents[$id]['_deals'][$closing['property_id']] = true;
                         $visibleTransactions[$closing['property_id']] = true;
                     }
                     if ($participant['branch_id']) {

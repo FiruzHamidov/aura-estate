@@ -34,6 +34,7 @@ class PublicTeamHallOfFameTest extends TestCase
             $table->string('password')->nullable();
             $table->unsignedBigInteger('role_id');
             $table->unsignedBigInteger('branch_id')->nullable();
+            $table->unsignedBigInteger('branch_group_id')->nullable();
             $table->enum('status', ['active', 'inactive'])->default('active');
             $table->enum('auth_method', ['password', 'sms'])->default('password');
             $table->string('photo')->nullable();
@@ -92,8 +93,9 @@ class PublicTeamHallOfFameTest extends TestCase
         if ($withActivity) {
             for ($index = 0; $index < 3; $index++) {
                 for ($count = 0; $count < 3 - $index; $count++) {
-                    DB::table('properties')->insert(['agent_id' => $agents[$index]->id, 'created_by' => $agents[$index]->id,
-                        'moderation_status' => 'sold', 'sold_at' => now(), 'created_at' => now()->subMonth(), 'updated_at' => now()]);
+                    $soldId = DB::table('properties')->insertGetId(['agent_id' => $agents[$index]->id, 'created_by' => $agents[$index]->id,
+                        'moderation_status' => 'sold', 'sold_at' => now()->subMinute(), 'created_at' => now()->subMonth(), 'updated_at' => now()]);
+                    DB::table('property_agent_sales')->insert(['property_id' => $soldId, 'agent_id' => $agents[$index]->id, 'agent_commission_amount' => 100]);
                     DB::table('bookings')->insert(['agent_id' => $agents[$index + 3]->id, 'created_at' => now(), 'updated_at' => now()]);
                     DB::table('properties')->insert(['created_by' => $agents[$index + 6]->id,
                         'moderation_status' => 'approved', 'created_at' => now(), 'updated_at' => now()]);
@@ -182,8 +184,9 @@ class PublicTeamHallOfFameTest extends TestCase
         $agents = $this->seedPreviewTeam(false);
         for ($index = 0; $index < 12; $index++) {
             for ($count = 0; $count < 12 - $index; $count++) {
-                DB::table('properties')->insert(['agent_id' => $agents[$index]->id, 'created_by' => $agents[$index]->id,
-                    'moderation_status' => 'sold', 'sold_at' => now(), 'created_at' => now()->subMonth(), 'updated_at' => now()]);
+                $soldId = DB::table('properties')->insertGetId(['agent_id' => $agents[$index]->id, 'created_by' => $agents[$index]->id,
+                    'moderation_status' => 'sold', 'sold_at' => now()->subMinute(), 'created_at' => now()->subMonth(), 'updated_at' => now()]);
+                DB::table('property_agent_sales')->insert(['property_id' => $soldId, 'agent_id' => $agents[$index]->id, 'agent_commission_amount' => 100]);
                 DB::table('bookings')->insert(['agent_id' => $agents[$index]->id, 'created_at' => now(), 'updated_at' => now()]);
                 DB::table('properties')->insert(['created_by' => $agents[$index]->id,
                     'moderation_status' => 'approved', 'created_at' => now(), 'updated_at' => now()]);
@@ -364,24 +367,28 @@ class PublicTeamHallOfFameTest extends TestCase
 
         DB::table('property_agent_sales')->insert([
             [
+                'agent_commission_amount' => 100,
                 'property_id' => $propertyOneId,
                 'agent_id' => $agentOne->id,
                 'created_at' => '2026-04-10 10:00:00',
                 'updated_at' => '2026-04-10 10:00:00',
             ],
             [
+                'agent_commission_amount' => 100,
                 'property_id' => $propertyTwoId,
                 'agent_id' => $agentOne->id,
                 'created_at' => '2026-04-12 10:00:00',
                 'updated_at' => '2026-04-12 10:00:00',
             ],
             [
+                'agent_commission_amount' => 300,
                 'property_id' => $propertyThreeId,
                 'agent_id' => $agentTwo->id,
                 'created_at' => '2026-04-15 10:00:00',
                 'updated_at' => '2026-04-15 10:00:00',
             ],
             [
+                'agent_commission_amount' => 150,
                 'property_id' => $propertyRentedId,
                 'agent_id' => $agentOne->id,
                 'created_at' => '2026-04-16 10:00:00',
@@ -445,7 +452,40 @@ class PublicTeamHallOfFameTest extends TestCase
         $this->assertNotContains($manager->id, $leaderIds);
     }
 
-    public function test_best_sales_by_count_uses_manager_efficiency_tie_breakers(): void
+    public function test_public_places_follow_the_general_agent_rating_without_exposing_scores(): void
+    {
+        $agents = $this->seedPreviewTeam(false);
+        $sale = function (int $seller, int $participant, ?float $amount) use ($agents) {
+            $id = DB::table('properties')->insertGetId(['agent_id' => $agents[$seller]->id,
+                'moderation_status' => 'sold', 'sold_at' => now()->subHour()]);
+            DB::table('property_agent_sales')->insert(['property_id' => $id, 'agent_id' => $agents[$participant]->id,
+                'agent_commission_amount' => $amount]);
+        };
+        $sale(0, 0, 150);
+        $sale(0, 0, 150);
+        $sale(0, 1, 750.50);
+        $sale(2, 2, 750.50);
+        $sale(3, 3, 0);
+        $sale(4, 4, null);
+        $sale(5, 5, 99999);
+        $agents[5]->update(['status' => 'inactive']);
+
+        $path = '/api/public/team/hall-of-fame';
+        $nomination = $this->getJson($path)->assertOk()->json('nominations.best_sales_by_count');
+        $leaders = collect($nomination['leaders']);
+        $this->assertSame([$agents[2]->id, $agents[1]->id, $agents[0]->id], $leaders->pluck('agent.id')->all());
+        $this->assertSame([1, 1, 3], $leaders->pluck('rank')->all());
+        $this->assertSame([1, 0, 3], $leaders->pluck('sold_count')->all());
+        $this->assertSame($leaders->first(), $nomination['winner']);
+        foreach ($leaders as $leader) {
+            $this->assertEqualsCanonicalizing(['agent', 'rank', 'sold_count'], array_keys($leader));
+            $this->assertEqualsCanonicalizing(['id', 'name', 'photo', 'position', 'branch_id'], array_keys($leader['agent']));
+        }
+        $this->getJson($path.'?branch_id=2&limit=1')->assertOk()
+            ->assertJsonPath('nominations.best_sales_by_count.winner.agent.id', $agents[1]->id);
+    }
+
+    public function test_best_seller_uses_commission_instead_of_listing_activity(): void
     {
         $agentRole = Role::create(['name' => 'Agent', 'slug' => 'agent']);
 
@@ -510,12 +550,14 @@ class PublicTeamHallOfFameTest extends TestCase
 
         DB::table('property_agent_sales')->insert([
             [
+                'agent_commission_amount' => 700,
                 'property_id' => $soldOneId,
                 'agent_id' => $agentOne->id,
                 'created_at' => '2026-04-10 10:00:00',
                 'updated_at' => '2026-04-10 10:00:00',
             ],
             [
+                'agent_commission_amount' => 300,
                 'property_id' => $soldTwoId,
                 'agent_id' => $agentTwo->id,
                 'created_at' => '2026-04-11 10:00:00',
@@ -526,8 +568,7 @@ class PublicTeamHallOfFameTest extends TestCase
         $response = $this->getJson('/api/public/team/hall-of-fame?date_from=2026-04-01&date_to=2026-04-30');
         $response->assertOk();
 
-        // sold_count одинаковый, поэтому победитель определяется по approved, как в отчете эффективности.
-        $response->assertJsonPath('nominations.best_sales_by_count.winner.agent.id', $agentTwo->id);
+        $response->assertJsonPath('nominations.best_sales_by_count.winner.agent.id', $agentOne->id);
         $response->assertJsonPath('nominations.best_sales_by_count.winner.sold_count', 1);
     }
 }

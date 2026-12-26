@@ -17,14 +17,20 @@ final class ListingPerformance
 {
     public function forMonth(string $month, string $category = 'all'): Collection
     {
-        $zone = config('app.timezone', 'Asia/Dushanbe');
         $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
-        $end = $start->addMonth()->min(CarbonImmutable::now('Asia/Dushanbe'));
+
+        return $this->forPeriod($start, $start->addMonth(), $category, includeUndated: true);
+    }
+
+    public function forPeriod(CarbonImmutable $start, CarbonImmutable $until, string $category = 'all', bool $includeUndated = false): Collection
+    {
+        $zone = config('app.timezone', 'Asia/Dushanbe');
+        $end = $until->min(CarbonImmutable::now('Asia/Dushanbe'));
         $query = DB::table('properties')->whereIn('moderation_status', ['sold', 'rented'])
-            ->where(function ($q) use ($start, $end, $zone) {
-                $q->whereNull('sold_at')->orWhere(fn ($q) => $q
-                    ->where('sold_at', '>=', $start->setTimezone($zone)->toDateTimeString())
-                    ->where('sold_at', '<', $end->setTimezone($zone)->toDateTimeString()));
+            ->where(function ($q) use ($start, $end, $zone, $includeUndated) {
+                $q->where('sold_at', '>=', $start->setTimezone($zone)->toDateTimeString())
+                    ->where('sold_at', '<', $end->setTimezone($zone)->toDateTimeString());
+                if ($includeUndated) $q->orWhereNull('sold_at');
             });
         if (Schema::hasColumn('properties', 'deleted_at')) {
             $query->whereNull('deleted_at');
@@ -81,6 +87,18 @@ final class ListingPerformance
                 'company_income_minor' => $this->commissionMinor(\App\Services\Kpi\ResultAmount::convert($property->company_commission_amount ?? null, $property->company_commission_currency ?? null, 'TJS', $property->deal_fx_rate ?? null)),
                 'fx_rate' => isset($property->deal_fx_rate) ? (string) $property->deal_fx_rate : null, 'participants' => $rows];
         });
+    }
+
+    public function recordContribution(array &$agents, array $closing, array $participant): bool
+    {
+        $id = $participant['agent_id'];
+        $agents[$id] ??= ['agent_id' => $id, 'score_minor' => 0, '_deals' => [], '_branches' => [], 'missing_commission_count' => 0];
+        $agents[$id]['score_minor'] += $participant['credit_minor'] ?? 0;
+        $agents[$id]['missing_commission_count'] += $participant['credit_minor'] === null ? 1 : 0;
+        $countsAsClosing = $closing['kind'] !== 'sale' || $id === $closing['closing_agent_id'];
+        if ($countsAsClosing) $agents[$id]['_deals'][$closing['property_id']] = true;
+
+        return $countsAsClosing;
     }
 
     private function commissionMinor(mixed $amount): ?int
