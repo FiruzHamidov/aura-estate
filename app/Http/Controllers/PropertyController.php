@@ -293,6 +293,8 @@ class PropertyController extends Controller
         $refreshState ??= $this->listingDateRefreshState($property);
 
         return array_merge($workflow, [
+            'can_complete_rental' => $user && ! \App\Support\ClientPresentation::enabled()
+                && $this->moderationAccess->canCompleteRental($user, $property),
             'can_adjust_sale_split' => $user && $this->moderationAccess->canAdjustSaleSplit($user, $property),
             'can_manage_listing_date' => $user && $this->moderationAccess->canRefreshListingDate($user, $property),
             'can_refresh_listing_date' => $user && $this->moderationAccess->canRefreshListingDate($user, $property) && $refreshState['available'],
@@ -517,8 +519,7 @@ class PropertyController extends Controller
             ] : null;
             $refreshState = $this->listingDateRefreshState($property);
             $payload['capabilities'] = $this->propertyCapabilities($authUser, $property, $refreshState);
-            if ($authUser && ! \App\Support\ClientPresentation::enabled() && $this->moderationAccess->canCompleteRental($authUser, $property)) {
-                $payload['capabilities']['can_complete_rental'] = true;
+            if ($payload['capabilities']['can_complete_rental']) {
                 $payload['rental_agents'] = $this->moderationAccess->rentalAgents($property)->orderBy('name')->toBase()->get(['id', 'name']);
                 $payload['moderation_version'] = $property->moderation_version;
                 $payload['company_commission_amount'] = $property->company_commission_amount;
