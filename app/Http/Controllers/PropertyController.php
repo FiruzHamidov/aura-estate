@@ -527,6 +527,7 @@ class PropertyController extends Controller
                 $payload['sale_user_id'] = $property->sale_user_id;
             }
             if ($payload['capabilities']['can_adjust_sale_split'] && ! \App\Support\ClientPresentation::enabled()) {
+                $payload += $property->only(['sale_commission_policy', 'received_commission_amount', 'received_commission_currency', 'deal_fx_rate']);
                 $payload['sale_split_rows'] = app(\App\Services\SalePayoutAdjustments::class)->present($property);
                 $payload['moderation_version'] = $property->moderation_version;
             }
@@ -3851,9 +3852,15 @@ class PropertyController extends Controller
                 }
                 abort_if($request->has('agents') || $locked->isDirty(['received_commission_amount', 'received_commission_currency',
                     'deal_fx_rate', 'sale_user_id', 'moderation_status']), 422,
-                    'Перед изменением условий спорной продажи восстановите исходное распределение комиссии.');
+                    'Перед изменением условий сделки восстановите исходное распределение комиссии.');
             }
             $rental = $locked->moderation_status === 'rented';
+            if ($rental && $request->has('received_commission_amount')
+                && $locked->getRawOriginal('received_commission_amount') != $locked->received_commission_amount
+                && isset($commissionPolicy->rates($locked)['fixed_company_cents'])) {
+                // An explicit correction of the gross fee starts a new 40/60 calculation.
+                $locked->sale_commission_policy = null;
+            }
             $commissionDeal = $rental || $locked->moderation_status === 'sold';
             if ($commissionDeal && Schema::hasColumn('properties', 'sale_commission_participants')) {
                 if ($locked->isDirty('moderation_status')) {

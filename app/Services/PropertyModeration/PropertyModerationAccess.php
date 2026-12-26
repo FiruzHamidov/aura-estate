@@ -32,7 +32,7 @@ final class PropertyModerationAccess
 
     public function canAdjustSaleSplit(User $user, Property $sale): bool
     {
-        return $sale->moderation_status === 'sold' && $sale->sale_commission_policy && $this->canAdjustCommission($user, $sale);
+        return in_array($sale->moderation_status, ['sold', 'rented'], true) && $sale->sale_commission_policy && $this->canAdjustCommission($user, $sale);
     }
 
     public function canCompleteRental(User $user, Property $property): bool
