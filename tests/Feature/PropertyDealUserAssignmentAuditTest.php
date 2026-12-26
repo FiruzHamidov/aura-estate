@@ -711,6 +711,78 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertEquals(3, $property->fresh()->moderation_version);
     }
 
+    public function test_sale_split_permission_migration_is_audited_and_idempotent(): void
+    {
+        (require database_path('migrations/2026_10_10_000000_add_role_permissions.php'))->up();
+        foreach (['admin', 'superadmin', 'accountant', 'agent'] as $slug) {
+            Role::create(['name' => $slug, 'slug' => $slug])->forceFill(['permissions' => ['properties.list.internal']])->save();
+        }
+        $migration = require database_path('migrations/2026_12_26_150500_grant_sale_split_adjustment.php');
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseCount('role_permission_audits', 3);
+        foreach (Role::all() as $role) {
+            $this->assertSame($role->slug !== 'agent', $role->hasPermission('properties.sale.adjust_split'));
+            $this->assertTrue($role->hasPermission('properties.list.internal'));
+        }
+    }
+
+    public function test_disputed_automatic_sale_keeps_the_split_when_other_details_change(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_02_150000_add_sale_commission_policy.php'))->up();
+        $url = '/api/properties/'.$property->id;
+        $payload = $this->salePayload(['version' => 1, 'sale_user_id' => $actor->id,
+            'received_commission_amount' => 10000, 'received_commission_currency' => 'TJS']);
+        $this->postJson($url.'/deal', $payload)->assertOk();
+        $this->postJson($url.'/sale-split', ['version' => 2, 'reset' => false, 'company' => '0', 'participants' => '4200'])->assertNoContent();
+        $this->postJson($url.'/deal', ['version' => 3, 'received_commission_amount' => 9000] + $payload)->assertUnprocessable();
+        $this->postJson($url.'/deal', ['version' => 3, 'status_comment' => 'Исправление'] + $payload)->assertOk();
+        $this->assertEquals(0, $property->refresh()->company_commission_amount);
+        $this->assertEquals(4200, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+    }
+
+    public function test_accounting_adjusts_disputed_sale_without_changing_gross_or_assignments(): void
+    {
+        [$actor, $property] = $this->workflowFixture();
+        foreach (['2026_11_05_140000_create_kpi_result_goals_and_facts', '2026_11_07_150000_add_kpi_amount_bases',
+            '2026_11_26_120000_add_sale_credits_to_kpi_result_facts', '2026_12_02_150000_add_sale_commission_policy'] as $migration) {
+            (require database_path("migrations/$migration.php"))->up();
+        }
+        $seller = $this->makeUser($actor->role, $actor->branch_id, 'seller');
+        $url = '/api/properties/'.$property->id;
+        $payload = $this->salePayload(['version' => 1, 'actual_sale_price' => 1500000, 'sale_user_id' => $seller->id,
+            'received_commission_amount' => 30438, 'received_commission_currency' => 'TJS',
+            'agents' => [['agent_id' => $actor->id, 'role' => 'main', 'team' => 'listing', 'commission_amount' => 7609.5],
+                ['agent_id' => $seller->id, 'role' => 'main', 'team' => 'sale', 'commission_amount' => 7609.5]]]);
+        $this->postJson($url.'/deal', $payload)->assertOk();
+        $split = ['version' => 2, 'reset' => false, 'company' => '3340', 'participants' => '15219'];
+        $endpoint = $url.'/sale-split';
+        Sanctum::actingAs($this->makeUser(Role::create(['name' => 'Agent', 'slug' => 'agent']), $actor->branch_id, 'agent'));
+        $this->postJson($endpoint, $split)->assertForbidden();
+        Sanctum::actingAs($this->makeUser(Role::create(['name' => 'Accountant', 'slug' => 'accountant']), $actor->branch_id, 'accountant'));
+        $this->getJson($url)->assertOk()->assertJsonPath('moderation_version', 2)
+            ->assertJsonPath('capabilities.can_adjust_sale_split', true)->assertJsonPath('capabilities.can_manage_deal', false)
+            ->assertJsonStructure(['sale_commission_policy', 'received_commission_amount']);
+        $this->postJson($endpoint, ['company' => 15219.01] + $split)->assertUnprocessable();
+        $this->postJson($endpoint, $split)->assertNoContent();
+        $this->postJson($endpoint, $split)->assertConflict();
+        $this->assertEquals(30438, $property->refresh()->received_commission_amount);
+        $this->assertEquals(3340, $property->company_commission_amount);
+        $this->assertEquals(1187900, json_decode($property->sale_commission_policy, true)['dispute']['remaining_cents']);
+        $facts = app(\App\Services\Kpi\ResultFactService::class);
+        $this->assertEquals(18559, $facts->amount($facts->currentQuery()->sole(), 'TJS', null, 'company_and_agents'));
+        Sanctum::actingAs($actor);
+        $this->postJson($url.'/deal', ['version' => 3] + $payload)->assertUnprocessable();
+        $this->postJson($endpoint, ['version' => 3, 'participants' => '0'] + $split)->assertNoContent();
+        $this->assertEquals(0, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+        $this->postJson($endpoint, ['version' => 4, 'participants' => '500.01'] + $split)->assertNoContent();
+        $this->assertEquals(500.01, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+        $this->postJson($endpoint, ['version' => 5, 'reset' => true])->assertNoContent();
+        $this->assertEquals(15219, $property->refresh()->company_commission_amount);
+        $this->assertEquals(15219, DB::table('property_agent_sales')->sum('agent_commission_amount'));
+    }
+
     public function test_actual_received_fee_is_split_once_and_new_clients_can_correct_it(): void
     {
         [$actor, $property] = $this->workflowFixture();

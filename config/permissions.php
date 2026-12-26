@@ -1230,4 +1230,9 @@ unset($definition);
 $permissions['property_reports.cancelled_deposits.refund'] = ['group'=>'Общие отчёты по недвижимости', 'name'=>'Возврат отменённого залога', 'description'=>'Регистрация возврата и места хранения остатка в доступных отменах с историей. Не меняет сделку или исходную сумму залога.', 'roles'=>['accountant','admin','superadmin'], 'sensitive'=>true];
 $permissions['properties.deposit.custody'] = ['group'=>'Недвижимость', 'name'=>'Учёт держателей залога', 'description'=>'Просмотр формы сделки и изменение только распределения залога по держателям и примечания. Не меняет сумму залога, статус или условия продажи.', 'roles'=>['accountant','admin','superadmin'], 'sensitive'=>true];
 $permissions['properties.closed.view']['roles'][] = 'accountant';
+$permissions['properties.sale.adjust_split'] = [
+    'group' => 'Недвижимость', 'name' => 'Корректировка спорной продажи',
+    'description' => 'Изменение долей компании и участников закрытой продажи без изменения комиссии и состава сотрудников.',
+    'roles' => ['accountant', 'admin', 'superadmin'], 'sensitive' => true,
+];
 return $permissions;
