@@ -597,6 +597,38 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson($url.'&branch_id=1')->assertForbidden();
     }
 
+    public function test_dashboard_keeps_sales_and_company_income_in_the_group_at_closing(): void
+    {
+        (require database_path('migrations/2026_12_12_130000_preserve_deal_organization.php'))->up();
+        $sale = $this->property(['company_commission_amount' => 5000, 'company_commission_currency' => 'TJS']);
+        app(ResultFactService::class)->record($sale, (string) Str::uuid());
+        $this->assertDatabaseHas('property_deal_organizations', [
+            'property_id' => $sale->id, 'user_id' => $this->agent->id, 'branch_group_id' => 1,
+        ]);
+        $url = '/api/agent-dashboard?month=2026-11&kind=sale';
+        $assertSale = function () use ($url, $sale) {
+            $response = $this->getJson($url.'&branch_id=1&branch_group_id=1')->assertOk()
+                ->assertJsonPath('metrics.0.value', 500000)->assertJsonPath('metrics.1.value', 1)
+                ->assertJsonPath('metrics.0.listings.0.property_id', $sale->id)
+                ->assertJsonPath('metrics.1.listings.0.property_id', $sale->id);
+            self::assertSame(500000, array_sum(array_column($response->json('metrics.0.series'), 'value')));
+            $this->getJson($url.'&branch_group_id=2')->assertOk()
+                ->assertJsonPath('metrics.0.value', 0)->assertJsonPath('metrics.1.value', 0)
+                ->assertJsonCount(0, 'metrics.1.listings');
+        };
+        $this->agent->forceFill(['branch_group_id' => 2])->saveQuietly();
+        $assertSale();
+        $this->agent->forceFill(['branch_group_id' => 1])->saveQuietly();
+        $assertSale();
+
+        // Legacy deals can have a KPI fact without a separate organization snapshot.
+        DB::table('property_deal_organizations')->where('property_id', $sale->id)->delete();
+        DB::table('branches')->insert(['id' => 2, 'name' => 'Второй']);
+        $this->agent->forceFill(['branch_id' => 2, 'branch_group_id' => null])->saveQuietly();
+        $assertSale();
+        $this->getJson($url.'&branch_id=2')->assertOk()->assertJsonPath('metrics.1.value', 0);
+    }
+
     public function test_accounting_dashboard_matches_admin_without_rating_or_admin_access(): void
     {
         DB::table('branches')->insert(['id' => 2, 'name' => 'Бухгалтерия']);

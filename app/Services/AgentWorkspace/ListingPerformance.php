@@ -2,6 +2,7 @@
 
 namespace App\Services\AgentWorkspace;
 
+use App\Services\DealOrganization;
 use App\Services\SalesAttributionService;
 use App\Support\BranchVisibility;
 use Brick\Math\BigDecimal;
@@ -15,14 +16,14 @@ use Illuminate\Support\Facades\Schema;
 /** The moderation participant list is the authority for agent commissions. */
 final class ListingPerformance
 {
-    public function forMonth(string $month, string $category = 'all'): Collection
+    public function forMonth(string $month, string $category = 'all', bool $withClosingOrganization = false): Collection
     {
         $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
 
-        return $this->forPeriod($start, $start->addMonth(), $category, includeUndated: true);
+        return $this->forPeriod($start, $start->addMonth(), $category, includeUndated: true, withClosingOrganization: $withClosingOrganization);
     }
 
-    public function forPeriod(CarbonImmutable $start, CarbonImmutable $until, string $category = 'all', bool $includeUndated = false): Collection
+    public function forPeriod(CarbonImmutable $start, CarbonImmutable $until, string $category = 'all', bool $includeUndated = false, bool $withClosingOrganization = false): Collection
     {
         $zone = config('app.timezone', 'Asia/Dushanbe');
         $end = $until->min(CarbonImmutable::now('Asia/Dushanbe'));
@@ -38,11 +39,19 @@ final class ListingPerformance
         BranchVisibility::records($query, 'properties');
         $columns = array_intersect(['id', 'agent_id', 'created_by', 'sale_agent_id', 'sale_user_id',
             'moderation_status', 'sold_at', 'sale_commission_participants', 'deal_fx_rate', 'company_commission_amount', 'company_commission_currency'], Schema::getColumnListing('properties'));
-        $properties = $query->get(array_values($columns));
+        $attribution = app(SalesAttributionService::class);
+        $query->select(array_values($columns));
+        if ($withClosingOrganization) {
+            $history = app(DealOrganization::class);
+            $seller = $attribution->primarySellerExpression();
+            foreach (['branch_id', 'branch_group_id'] as $field) {
+                $query->selectRaw($history->expression($field, $seller)." AS closing_{$field}");
+            }
+        }
+        $properties = $query->get();
         $participants = Schema::hasTable('property_agent_sales')
             ? DB::table('property_agent_sales')->whereIn('property_id', $properties->pluck('id'))->orderBy('id')->get()->groupBy('property_id')
             : collect();
-        $attribution = app(SalesAttributionService::class);
         $userIds = $participants->flatten(1)->pluck('agent_id')->merge($properties->map(fn ($p) => $attribution->primarySellerId($p)))
             ->merge($properties->map(fn ($p) => $attribution->listingAgentId($p)));
         $users = DB::table('users')->whereIn('id', $userIds)->get(['id', 'branch_id', 'branch_group_id'])->keyBy('id');
@@ -98,6 +107,8 @@ final class ListingPerformance
 
             return ['transaction_id' => (int) $property->id, 'property_id' => (int) $property->id,
                 'listing_agent_id' => $listingAgentId, 'closing_agent_id' => $closingAgentId,
+                'closing_branch_id' => $property->closing_branch_id ?? null,
+                'closing_branch_group_id' => $property->closing_branch_group_id ?? null,
                 'kind' => $property->moderation_status === 'sold' ? 'sale' : 'rental',
                 'closed_at' => $property->sold_at ? CarbonImmutable::parse($property->sold_at, $zone)->utc()->toDateTimeString() : null,
                 'company_income_minor' => $this->commissionMinor(\App\Services\Kpi\ResultAmount::convert($property->company_commission_amount ?? null, $property->company_commission_currency ?? null, 'TJS', $property->deal_fx_rate ?? null)),

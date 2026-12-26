@@ -77,9 +77,9 @@ final class AgentDashboard
                 'method' => 'По дате отмены из отчёта об отменённых залогах. Повторные отмены учитываются отдельно. Исключены продажи тому же покупателю.'];
         }
         if ($staff !== null) {
-            $definitions['deals']['method'] .= ' По подразделению сотрудника, закрывшего сделку.';
+            $definitions['deals']['method'] .= ' По филиалу и группе сотрудника на дату закрытия сделки.';
             $definitions['revenue']['method'] .= $companyIncome
-                ? ' Доход относится к подразделению сотрудника, закрывшего сделку.'
+                ? ' Доход относится к филиалу и группе сотрудника на дату закрытия сделки.'
                 : ' Включены только выплаты участникам выбранного подразделения.';
         }
         $metrics = [];
@@ -94,17 +94,19 @@ final class AgentDashboard
         };
         $undated = ['sale' => 0, 'rental' => 0];
         $details = ['revenue' => [], 'deals' => []];
-        foreach ($this->listings->forMonth($month) as $closing) {
+        foreach ($this->listings->forMonth($month, withClosingOrganization: $branchId !== null) as $closing) {
             if ($kind !== 'all' && $closing['kind'] !== $kind) {
                 continue;
             }
             $participants = array_filter($closing['participants'], fn ($p) => $p['agent_id'] &&
                 $this->access->matches($actor, $p, $overview ? 'all' : 'own'));
             // Attribute the whole deal and company share once, even across teams.
-            $localClosing = $staff === null || $staff->has($closing['closing_agent_id']);
+            $localClosing = $branchId === null || ((int) $closing['closing_branch_id'] === $branchId
+                && ($groupId === null || (int) $closing['closing_branch_group_id'] === $groupId));
             if ($companyIncome && ! $localClosing) continue;
             if ($staff !== null && ! $companyIncome) {
-                $participants = array_filter($participants, fn ($p) => $staff->has($p['agent_id']));
+                $participants = array_filter($participants, fn ($p) => $p['agent_id'] === $closing['closing_agent_id']
+                    ? $localClosing : $staff->has($p['agent_id']));
             }
             if (! $participants) {
                 continue;
