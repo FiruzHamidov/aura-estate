@@ -28,6 +28,24 @@ final class AdvertisingPaymentController extends Controller
         return User::query()->activeForSelection()->whereHas('role', fn ($r) => $r->withPermission('users.subject.public_agent'));
     }
 
+    public function report(Request $request, \App\Services\AdvertisingReport $report)
+    {
+        $this->authorizePayment($request->user());
+        $filters = $request->validate([
+            'date_from' => 'required|date_format:Y-m-d',
+            'date_to' => 'required|date_format:Y-m-d|after_or_equal:date_from',
+            'branch_id' => 'sometimes|integer|min:1',
+            'branch_group_id' => 'sometimes|integer|min:1',
+            'agent_id' => 'sometimes|integer|min:1',
+            'property_id' => 'sometimes|integer|min:1',
+            'page' => 'sometimes|integer|min:1|max:1000000',
+            'per_page' => 'sometimes|integer|in:10,20,50',
+        ]);
+
+        return response()->json(DB::transaction(fn () => $report->build($filters)))
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function index(Request $request, Property $property)
     {
         $this->authorizePayment($request->user());
@@ -54,11 +72,13 @@ final class AdvertisingPaymentController extends Controller
         $data = $request->validate([
             'request_id' => 'required|uuid', 'paid_on' => 'required|date_format:Y-m-d|after_or_equal:2020-01-01|before_or_equal:'.now('Asia/Dushanbe')->toDateString(),
             'gross_minor' => 'required|integer|between:1,99999999999', 'company_minor' => 'required|integer|between:0,99999999999',
+            'target_minor' => 'sometimes|integer|between:0,99999999999',
             'agents' => 'present|array|list|max:50', 'agents.*.agent_id' => 'required|integer|min:1|distinct',
             'agents.*.amount_minor' => 'required|integer|between:1,99999999999', 'note' => 'nullable|string|max:500',
         ]);
-        if ((int) $data['gross_minor'] !== (int) $data['company_minor'] + array_sum(array_column($data['agents'], 'amount_minor'))) {
-            throw ValidationException::withMessages(['company_minor' => 'Доли компании и агентов должны совпадать с оплатой.']);
+        $data['target_minor'] = (int) ($data['target_minor'] ?? 0);
+        if ((int) $data['gross_minor'] !== $data['target_minor'] + (int) $data['company_minor'] + array_sum(array_column($data['agents'], 'amount_minor'))) {
+            throw ValidationException::withMessages(['company_minor' => 'Суммы на таргет, агентам и компании должны в сумме равняться оплате.']);
         }
 
         return DB::transaction(function () use ($request, $id, $data) {
@@ -72,6 +92,7 @@ final class AdvertisingPaymentController extends Controller
                     ->pluck('amount_minor', 'agent_id')->map(fn ($amount) => (int) $amount)->sortKeys();
                 abort_unless($existing->received_by == $user->id && $existing->property_id == $id
                     && ! $existing->voided_at && $existing->paid_on === $data['paid_on']
+                    && $existing->target_minor == $data['target_minor']
                     && $existing->gross_minor == $data['gross_minor'] && $existing->company_minor == $data['company_minor']
                     && $existing->note === ($data['note'] ?? null) && $expected->all() === $recorded->all(),
                     409, 'Платёж с этим номером уже зарегистрирован. Проверьте историю оплат.');
@@ -86,6 +107,7 @@ final class AdvertisingPaymentController extends Controller
                 'request_id' => $data['request_id'], 'paid_on' => $data['paid_on'], 'created_at' => now(),
                 'property_id' => $id, 'received_by' => $user->id, 'kind' => $property->offer_type === 'rent' ? 'rental' : 'sale',
                 'branch_id' => $branch, 'branch_group_id' => $group,
+                'target_minor' => $data['target_minor'],
                 'gross_minor' => $data['gross_minor'], 'company_minor' => $data['company_minor'], 'note' => $data['note'] ?? null,
             ]);
             foreach ($data['agents'] as $row) {

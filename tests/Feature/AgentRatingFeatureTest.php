@@ -657,13 +657,58 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson($url)->assertOk()->assertJsonPath('scope', 'own');
     }
 
+    public function test_advertising_report_filters_receipts_and_preserves_whole_payment_totals(): void
+    {
+        (require database_path('migrations/2026_12_26_193000_create_advertising_payments.php'))->up();
+        (require database_path('migrations/2026_12_26_200000_add_target_to_advertising_payments.php'))->up();
+        $accountant = $this->user('accountant', 1);
+        $second = $this->user('agent', 2);
+        $url = '/api/reports/advertising?date_from=2026-11-01&date_to=2026-11-30';
+        Sanctum::actingAs($second);
+        $this->getJson($url)->assertForbidden();
+        Sanctum::actingAs($accountant);
+        $this->getJson('/api/reports/advertising?date_from=2026-11-02&date_to=2026-11-01')->assertUnprocessable();
+        $this->getJson($url)->assertOk()->assertJsonPath('summary.gross_minor', 0);
+        $record = function (int $property, string $date, int $group, bool $split, bool $void = false) use ($accountant, $second) {
+            $id = DB::table('advertising_payments')->insertGetId([
+                'request_id'=>(string) Str::uuid(), 'property_id'=>$property, 'kind'=>'sale', 'paid_on'=>$date,
+                'received_by'=>$accountant->id, 'gross_minor'=>100001, 'target_minor'=>$split ? 20000 : 0, 'company_minor'=>$split ? 50000 : 100001,
+                'created_at'=>now(), 'branch_id'=>1, 'branch_group_id'=>$group, 'voided_at'=>$void ? now() : null,
+            ]);
+            if ($split) DB::table('advertising_payouts')->insert([
+                ['payment_id'=>$id, 'agent_id'=>$this->agent->id, 'amount_minor'=>20000],
+                ['payment_id'=>$id, 'agent_id'=>$second->id, 'amount_minor'=>10001],
+            ]);
+        };
+        $record(51, '2026-11-01', 1, true);
+        $record(51, '2026-11-30', 1, false);
+        $record(52, '2026-11-10', 2, true);
+        $record(51, '2026-11-11', 1, true, true);
+        $record(51, '2026-10-31', 1, true);
+        $this->getJson($url)->assertOk()->assertJsonPath('summary.object_count', 2)
+            ->assertJsonPath('summary.payment_count', 3)->assertJsonPath('summary.gross_minor', 300003)
+            ->assertJsonPath('summary.target_minor', 40000)->assertJsonPath('summary.company_minor', 200001)->assertJsonPath('summary.agents_minor', 60002)
+            ->assertJsonPath('objects.0.property_id', 51)->assertJsonCount(2, 'objects.0.payments')
+            ->assertJsonCount(2, 'objects.0.payments.1.agents');
+        $this->getJson($url.'&branch_id=1&branch_group_id=1&agent_id='.$second->id)->assertOk()
+            ->assertJsonCount(1, 'objects')->assertJsonPath('objects.0.selected_minor', 10001)
+            ->assertJsonPath('summary.selected_minor', 10001)->assertJsonPath('summary.gross_minor', 100001)
+            ->assertJsonPath('summary.agents_minor', 30001)->assertJsonPath('objects.0.target_minor', 20000)->assertJsonPath('summary.company_minor', 50000);
+        $this->getJson($url.'&branch_id=2')->assertJsonCount(0, 'objects');
+        $this->getJson($url.'&property_id=51')->assertJsonPath('summary.payment_count', 2);
+        foreach (range(60, 70) as $id) $record($id, '2026-11-18', 1, false);
+        $this->getJson($url.'&page=2&per_page=10')->assertJsonCount(3, 'objects')
+            ->assertJsonPath('summary.object_count', 13)->assertJsonPath('summary.payment_count', 14);
+    }
+
     public function test_advertising_is_income_without_a_closing_and_private_to_each_agent(): void
     {
         (require database_path('migrations/2026_12_26_193000_create_advertising_payments.php'))->up();
+        (require database_path('migrations/2026_12_26_200000_add_target_to_advertising_payments.php'))->up();
         $other = $this->user('agent', 2);
         $id = DB::table('advertising_payments')->insertGetId([
             'request_id'=>(string) Str::uuid(), 'property_id'=>111, 'kind'=>'rental', 'paid_on'=>'2026-11-01',
-            'received_by'=>$this->confirmer->id, 'gross_minor'=>100001, 'company_minor'=>70000,
+            'received_by'=>$this->confirmer->id, 'gross_minor'=>120001, 'target_minor'=>20000, 'company_minor'=>70000,
             'created_at'=>now(), 'branch_id'=>1, 'branch_group_id'=>1,
         ]);
         DB::table('advertising_payouts')->insert([
@@ -673,7 +718,7 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $url = '/api/agent-dashboard?month=2026-11';
         Sanctum::actingAs($this->confirmer);
         $this->getJson($url)->assertOk()->assertJsonPath('metrics.0.value', 70000)
-            ->assertJsonPath('metrics.1.value', 0)->assertJsonPath('advertising.0.gross_minor', 100001);
+            ->assertJsonPath('metrics.1.value', 0)->assertJsonPath('advertising.0.target_minor', 20000)->assertJsonPath('advertising.0.gross_minor', 120001);
         $this->getJson($url.'&branch_id=1&branch_group_id=1')->assertOk()->assertJsonPath('metrics.0.value', 70000);
         $this->getJson($url.'&branch_group_id=2')->assertOk()->assertJsonPath('metrics.0.value', 0);
         $this->getJson('/api/agent-dashboard?month=2026-10')->assertOk()->assertJsonCount(0, 'advertising');
