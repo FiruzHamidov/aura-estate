@@ -220,7 +220,8 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.role', 'assistant')
             ->assertJsonPath('total_minor', 80000)->assertJsonPath('rows.0.counts_as_deal', false);
         $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$response->json('snapshot_id'))
-            ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.counts_as_deal', true);
+            ->assertOk()->assertJsonPath('rows.0.property_id', $p->id)->assertJsonPath('rows.0.counts_as_deal', true)
+            ->assertJsonPath('rows.0.teams', ['sale', 'listing']);
         $this->getJson('/api/agent-ratings/rules?version='.$response->json('rules_version'))
             ->assertOk()->assertJsonPath('version', 'aura-company-summary-v7');
         self::assertSame(0, DB::table('agent_rating_sources')->count());
@@ -260,6 +261,28 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
             ->assertJsonPath('me.score_minor', 25000)->assertJsonPath('me.deal_count', 1)->assertJsonPath('me.rank', 2);
         $this->getJson('/api/agent-ratings?month=2026-11&scope=all')->assertForbidden();
         $this->getJson('/api/agent-ratings?month=2026-11&scope=branch:999')->assertForbidden();
+    }
+
+    public function test_breakdown_preserves_explicit_sides_without_duplicating_credit(): void
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('properties', 'sale_commission_participants')) {
+            \Illuminate\Support\Facades\Schema::table('properties', fn ($table) => $table->json('sale_commission_participants')->nullable());
+        }
+        $helper = $this->user('agent', 2);
+        $sale = $this->property();
+        DB::table('properties')->where('id', $sale->id)->update(['sale_commission_participants' => json_encode([
+            ['agent_id' => $this->agent->id, 'team' => 'sale'],
+            ['agent_id' => $this->agent->id, 'team' => 'listing'],
+            ['agent_id' => $helper->id, 'team' => 'listing'],
+        ])]);
+        $this->participant($sale, $this->agent, '2500');
+        $this->participant($sale, $helper, '800', 'assistant');
+        $snapshot = $this->getJson('/api/agent-ratings?month=2026-11')->assertOk()->json('snapshot_id');
+        $this->getJson('/api/agent-ratings/'.$this->agent->id.'/breakdown?snapshot_id='.$snapshot)
+            ->assertOk()->assertJsonCount(1, 'rows')->assertJsonPath('rows.0.teams', ['sale', 'listing'])
+            ->assertJsonPath('total_minor', 250000);
+        $this->getJson('/api/agent-ratings/'.$helper->id.'/breakdown?snapshot_id='.$snapshot)
+            ->assertOk()->assertJsonPath('rows.0.teams', ['listing']);
     }
 
     public function test_listing_and_closing_tabs_follow_actual_attribution_not_participant_role(): void
