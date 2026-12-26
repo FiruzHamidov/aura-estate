@@ -30,6 +30,23 @@ final class PropertyModerationAccess
             && in_array($property->moderation_status, config('security-property-control.report_statuses', []), true);
     }
 
+    public function canAdjustSaleSplit(User $user, Property $sale): bool
+    {
+        if ($sale->moderation_status !== 'sold' || ! $sale->sale_commission_policy
+            || ! in_array($user->role?->slug, ['accountant', 'admin', 'superadmin'], true)
+            || ! $user->hasPermission('properties.sale.adjust_split')
+            || (! $this->canViewClosedProperty($user, $sale) && ! $this->canEdit($user, $sale))) {
+            return false;
+        }
+        if ($user->hasPermission('property_reports.scope.branch')) {
+            return $user->branch_id && $user->branch_id == $sale->branch_id;
+        }
+        if ($user->hasPermission('property_reports.scope.group')) {
+            return $user->branch_group_id && $user->branch_group_id == $sale->branch_group_id && $user->branch_id == $sale->branch_id;
+        }
+        return $user->hasPermission('property_reports.scope.all');
+    }
+
     public function canEdit(User $user, Property $property): bool
     {
         if ($user->usesAssignedGroupScope() && ! app(RopGroupAccess::class)->allows($user, $property)) {

@@ -41,6 +41,10 @@ final class SaleCommissionPolicy
             ->multipliedBy((string) $rates['company_percent'])
             ->dividedBy((string) $rates['total_percent'], 2, RoundingMode::HALF_UP)->toFloat();
         $pool = $total === null ? null : round($total - $company, 2);
+        if (isset($rates['dispute'])) {
+            $company = $rates['dispute']['company_cents'] / 100;
+            $pool = $rates['dispute']['pool_cents'] / 100;
+        }
         $attribution = app(SalesAttributionService::class);
         $seller = $attribution->primarySellerId($property);
         $rental = ($rates['kind'] ?? null) === 'rental';
@@ -88,7 +92,11 @@ final class SaleCommissionPolicy
         if ($gross === null) {
             throw ValidationException::withMessages(['deal_fx_rate' => 'Для проверки сумм участников укажите курс фактически полученной комиссии.']);
         }
-        $expected = (int) round(($gross - $financials['company_commission_amount']) * 100);
+        $split = $this->rates($property)['dispute'] ?? null;
+        $expected = $split['pool_cents'] ?? (int) round(($gross - $financials['company_commission_amount']) * 100);
+        if ($split && $split['company_cents'] + $expected > (int) round($gross * 100)) {
+            throw ValidationException::withMessages(['agents' => 'Сумма выплат превышает полученную комиссию.']);
+        }
         $sum = 0;
         foreach ($manual as $index => $row) {
             if (! isset($row['commission_amount']) || ! is_numeric($row['commission_amount']) || $row['commission_amount'] < 0) {
@@ -99,6 +107,8 @@ final class SaleCommissionPolicy
         if ($sum !== $expected) {
             throw ValidationException::withMessages(['agents' => 'Сумма вознаграждений участников должна составлять '.number_format($expected / 100, 2, '.', '').' TJS.']);
         }
+        // Disputed sales keep the original roster and its proportions, including rounding.
+        if ($split) return;
         if (collect($manual)->contains(fn ($row) => isset($row['team']))) {
             $rates = $this->rates($property);
             $listingPool = (int) round($expected * (float) ($rates['listing_share_percent'] ?? 50) / 100, 0, PHP_ROUND_HALF_UP);

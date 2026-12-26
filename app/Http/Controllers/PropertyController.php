@@ -293,6 +293,7 @@ class PropertyController extends Controller
         $refreshState ??= $this->listingDateRefreshState($property);
 
         return array_merge($workflow, [
+            'can_adjust_sale_split' => $user && $this->moderationAccess->canAdjustSaleSplit($user, $property),
             'can_manage_listing_date' => $user && $this->moderationAccess->canRefreshListingDate($user, $property),
             'can_refresh_listing_date' => $user && $this->moderationAccess->canRefreshListingDate($user, $property) && $refreshState['available'],
             'can_view_contacts' => $user
@@ -516,6 +517,10 @@ class PropertyController extends Controller
             ] : null;
             $refreshState = $this->listingDateRefreshState($property);
             $payload['capabilities'] = $this->propertyCapabilities($authUser, $property, $refreshState);
+            if ($payload['capabilities']['can_adjust_sale_split'] && ! \App\Support\ClientPresentation::enabled()) {
+                $payload['sale_split_rows'] = app(\App\Services\SalePayoutAdjustments::class)->present($property);
+                $payload['moderation_version'] = $property->moderation_version;
+            }
             if ($payload['capabilities']['can_manage_deal']) {
                 if (!\App\Support\ClientPresentation::enabled()) {
                     $payload['deposit_confirmed'] = $property->deposit_confirmed === null ? null : (bool) $property->deposit_confirmed;
@@ -3823,6 +3828,18 @@ class PropertyController extends Controller
             // 1️⃣ Обновляем сам объект
             $locked->fill($payload);
             $commissionPolicy = app(\App\Services\SaleCommissionPolicy::class);
+            if (isset($commissionPolicy->rates($locked)['dispute'])) {
+                // Decimal columns can round-trip as e.g. "30438.00" and 30438.
+                foreach (['received_commission_amount', 'deal_fx_rate'] as $field) {
+                    $old = $locked->getRawOriginal($field);
+                    if (is_numeric($old) && is_numeric($locked->$field) && $old == $locked->$field) {
+                        $locked->$field = $old;
+                    }
+                }
+                abort_if($request->has('agents') || $locked->isDirty(['received_commission_amount', 'received_commission_currency',
+                    'deal_fx_rate', 'sale_user_id', 'moderation_status']), 422,
+                    'Перед изменением условий спорной продажи восстановите исходное распределение комиссии.');
+            }
             $rental = $locked->moderation_status === 'rented';
             $commissionDeal = $rental || $locked->moderation_status === 'sold';
             if ($commissionDeal && Schema::hasColumn('properties', 'sale_commission_participants')) {

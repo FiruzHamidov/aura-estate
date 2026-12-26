@@ -39,6 +39,11 @@ class EnsureUserIsNotClient
             return $next($request);
         }
 
+        if ($action === \App\Http\Controllers\SaleSplitController::class.'@store') {
+            abort_unless($user?->hasPermission('properties.sale.adjust_split'), 403);
+            return $next($request);
+        }
+
         // Only audited property actions may replace the legacy role gate.
         // Controllers/services still enforce the operation, record scope and fresh write checks.
         foreach ($this->propertyActionGrants($action) as $permission) {
