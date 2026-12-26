@@ -16,7 +16,7 @@ final class RatingReport
     public function build(User $actor, string $month, string $category, ?string $requestedScope): array
     {
         $scope = $this->access->resolve($actor, $requestedScope);
-        abort_if($category === 'offices' && $scope === 'own', 403, 'Для рейтинга офисов нужен доступ к результатам группы или филиала.');
+        abort_if($category === 'offices' && ($scope === 'own' || ! $this->access->canViewOffices($actor)), 403, 'Рейтинг офисов недоступен.');
 
         return DB::transaction(function () use ($actor, $month, $category, $scope) {
             $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
@@ -108,7 +108,9 @@ final class RatingReport
             $rankingKey = $category === 'offices' ? 'office_rows' : 'rows';
             $idKey = $category === 'offices' ? 'office_id' : 'agent_id';
             $ranking = $category === 'offices' ? $officeRows : $rows;
-            $comparisonKey = hash('sha256', json_encode([$scope, $category, self::VERSION, $this->access->fingerprint($actor)]));
+            $members = $this->access->amountMembers($actor);
+            $fingerprint = $this->access->fingerprint($actor, $members);
+            $comparisonKey = hash('sha256', json_encode([$scope, $category, self::VERSION, $fingerprint]));
             $elapsed = $month === $now->format('Y-m') ? (int) $start->diffInMinutes($now) : 100000;
             // Only observed snapshots are comparable; never rebuild a historical position with today's corrections.
             $previousMonth = $start->subMonth()->format('Y-m');
@@ -134,17 +136,28 @@ final class RatingReport
             } else {
                 $rows = $ranking;
             }
+            // Rank first, then strip private amounts before storing or reusing a snapshot.
+            if ($members !== null) {
+                foreach ($rows as &$row) {
+                    $id = $row['agent_id'];
+                    if (isset($members[$id]) || $id === (int) $actor->id) continue;
+                    $row['score_minor'] = null;
+                    $row['can_view_details'] = false;
+                    unset($details[$id]);
+                }
+                unset($row);
+            }
             $excluded = count($incomplete);
             $me = collect($rows)->firstWhere('agent_id', $actor->id) ?? ['agent_id' => $actor->id, 'name' => $actor->name, 'photo' => $actor->photo,
                 'offices' => [], 'score_minor' => 0, 'deal_count' => 0, 'closed_count' => 0, 'listing_count' => 0, 'rank' => null, 'shared_rank' => false,
                 'previous_rank' => null, 'delta_rank' => null, 'is_new' => false, 'profile_url' => null, 'can_view_details' => $actor->hasPermission('agent_rating.details')];
             $overview = $scope !== 'own' && $actor->hasPermission('agent_rating.scope.all') && ! $actor->usesAssignedGroupScope();
             $summary = null;
-            if ($overview) {
+            if ($overview && $members === null) {
                 $summary = ['score_minor' => array_sum(array_column($rows, 'score_minor')), 'deal_count' => count($visibleTransactions),
                     'agent_count' => count($rows), 'office_count' => count($officeRows), 'missing_commission_count' => array_sum(array_column($rows, 'missing_commission_count')), 'recorded_unranked_minor' => 0, 'recorded_unranked_count' => 0];
             }
-            if ($summary !== null && in_array($actor->role?->slug, ['admin', 'superadmin'], true)) {
+            if ($summary !== null) {
                 $summary['income_basis'] = 'company';
                 $summary['company_income_minor'] = array_sum($companyIncomes);
                 $summary['missing_company_income_count'] = count(array_filter($companyIncomes, fn ($value) => $value === null));
@@ -171,7 +184,7 @@ final class RatingReport
                 return $this->payloadOf($existing);
             }
             DB::table('agent_rating_snapshots')->insert(['id' => $payload['snapshot_id'], 'actor_id' => $actor->id,
-                'access_hash' => $this->access->fingerprint($actor), 'comparison_key' => $comparisonKey, 'month' => $month,
+                'access_hash' => $fingerprint, 'comparison_key' => $comparisonKey, 'month' => $month,
                 'elapsed_minute' => $elapsed, 'content_hash' => $hash, 'created_at' => now()->utc()]);
 
             return $payload;
@@ -182,9 +195,10 @@ final class RatingReport
     {
         $row = DB::table('agent_rating_snapshots')->where('id', $id)->where('actor_id', $actor->id)->first();
         abort_unless($row, 404, 'Снимок рейтинга не найден.');
-        abort_unless(hash_equals($row->access_hash, $this->access->fingerprint($actor)), 403, 'Права изменились. Обновите рейтинг.');
+        abort_unless(hash_equals($row->access_hash, $this->access->fingerprint($actor, $this->access->amountMembers($actor))), 403, 'Права изменились. Обновите рейтинг.');
 
         $payload = $this->payloadOf($row);
+        abort_if($payload['category'] === 'offices' && ! $this->access->canViewOffices($actor), 403);
         abort_unless(($payload['rules_version'] ?? null) === self::VERSION, 410, 'Правила расчёта обновлены. Обновите рейтинг.');
 
         return $payload;
@@ -217,6 +231,8 @@ final class RatingReport
     {
         abort_unless($actor->hasPermission('agent_rating.details'), 403);
         abort_if($snapshot['category'] === 'offices', 404);
+        $members = $this->access->amountMembers($actor);
+        abort_if($members !== null && $agentId !== (int) $actor->id && ! isset($members[$agentId]), 403);
         $rows = $snapshot['_details'][$agentId] ?? [];
         $visible = [];
         $hidden = 0;
@@ -224,7 +240,7 @@ final class RatingReport
             $canRead = $agentId === (int) $actor->id;
             if (! $canRead && $row['property_id']) {
                 // Aggregate rating permission never implies access to property financial details.
-                $canRead = $actor->hasPermission('agent_rating.confirm') && $actor->hasPermission('agent_rating.scope.all') && ! $actor->usesAssignedGroupScope();
+                $canRead = ($actor->hasRole('accountant') || $actor->hasPermission('agent_rating.confirm')) && $actor->hasPermission('agent_rating.scope.all') && ! $actor->usesAssignedGroupScope();
             }
             if ($canRead) {
                 $visible[] = $row;

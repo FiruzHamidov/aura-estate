@@ -84,11 +84,37 @@ final class RatingAccess
         abort(403, 'Сделка вне области доступа.');
     }
 
-    public function fingerprint(User $actor): string
+    public function canViewOffices(User $actor): bool
+    {
+        return in_array($actor->role?->slug, ['admin', 'superadmin', 'accountant'], true);
+    }
+
+    /** Null allows all amounts within the already authorized ranking scope. */
+    public function amountMembers(User $actor): ?array
+    {
+        $role = $actor->role?->slug;
+        if ($this->canViewOffices($actor)) {
+            return null;
+        }
+        if (! in_array($role, ['branch_director', 'rop'], true) || ! $actor->branch_id) {
+            return [(int) $actor->id => true];
+        }
+
+        $staff = DB::table('users')->where('branch_id', $actor->branch_id);
+        if ($actor->usesAssignedGroupScope()) {
+            $staff->whereIn('branch_group_id', app(RopGroupAccess::class)->groupsQuery($actor));
+        } elseif ($role === 'rop') {
+            $staff->whereIn('branch_group_id', array_filter([$actor->branch_group_id]));
+        }
+
+        return $staff->orderBy('id')->pluck('id')->flip()->all();
+    }
+
+    public function fingerprint(User $actor, ?array $members): string
     {
         $permissions = $actor->role?->permissionKeys() ?? [];
         sort($permissions);
 
-        return hash('sha256', json_encode([$actor->id, $permissions, $actor->branch_id, $actor->branch_group_id, $actor->access_scope_version, $this->scopes($actor), $this->visibleBranches()]));
+        return hash('sha256', json_encode([$actor->id, $actor->role?->slug, $members, $permissions, $actor->branch_id, $actor->branch_group_id, $actor->access_scope_version, $this->scopes($actor), $this->visibleBranches()]));
     }
 }
