@@ -668,6 +668,7 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
     {
         [$admin, $property] = $this->workflowFixture();
         (require database_path('migrations/2026_12_26_193000_create_advertising_payments.php'))->up();
+        (require database_path('migrations/2026_12_26_200000_add_target_to_advertising_payments.php'))->up();
         $role = Role::create(['name'=>'Agent', 'slug'=>'agent']);
         $first = $this->makeUser($role, $admin->branch_id, 'first');
         $second = $this->makeUser($role, $admin->branch_id, 'second');
@@ -689,11 +690,18 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->postJson($url, ['gross_minor'=>100002, 'company_minor'=>70001] + $data)->assertConflict();
         $this->getJson($url)->assertJsonCount(1, 'payments')->assertJsonCount(2, 'payments.0.agents');
         $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid(), 'agents'=>[], 'company_minor'=>100001] + $data)->assertCreated();
-        $this->getJson($url)->assertJsonCount(2, 'payments');
+        $this->getJson($url)->assertJsonCount(2, 'payments')->assertJsonPath('payments.0.target_minor', 0);
+        $this->postJson($url, ['target_minor'=>1] + $data)->assertUnprocessable();
+        $this->postJson($url, ['target_minor'=>-1, 'company_minor'=>70001] + $data)->assertUnprocessable();
+        $this->postJson($url, ['target_minor'=>20000, 'company_minor'=>50000] + $data)->assertConflict();
         Sanctum::actingAs($admin);
         $this->postJson("$url/$id/void", [])->assertUnprocessable();
         $this->postJson("$url/$id/void", ['reason'=>'Ошибка ввода'])->assertNoContent();
         $this->getJson($url)->assertJsonPath('payments.1.void_reason', 'Ошибка ввода');
+        Sanctum::actingAs($cashier);
+        $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid(),
+            'target_minor'=>20000, 'company_minor'=>50000] + $data)->assertCreated();
+        $this->getJson($url)->assertJsonPath('payments.0.target_minor', 20000)->assertJsonPath('payments.0.company_minor', 50000);
         foreach (['deposit', 'sold', 'rented', 'denied', 'approved'] as $status) {
             $property->forceFill(['publication_status'=>'archived', 'moderation_status'=>$status])->saveQuietly();
             foreach ([$admin, $cashier, $superadmin] as $staff) {

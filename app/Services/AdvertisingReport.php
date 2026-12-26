@@ -34,7 +34,7 @@ final class AdvertisingReport
             $payments->join('advertising_payouts as selected_agent', 'p.id', '=', 'selected_agent.payment_id')
                 ->where('selected_agent.agent_id', $agent);
         }
-        $sums = 'COUNT(*) as payment_count, SUM(p.gross_minor) as gross_minor, SUM(p.company_minor) as company_minor';
+        $sums = 'COUNT(*) as payment_count, SUM(p.gross_minor) as gross_minor, SUM(p.target_minor) as target_minor, SUM(p.company_minor) as company_minor';
         if ($agent) {
             $sums .= ', SUM(selected_agent.amount_minor) as selected_minor';
         }
@@ -46,7 +46,7 @@ final class AdvertisingReport
             ->forPage($page, $size)->get();
         $receipts = $payments->whereIn('p.property_id', $objects->pluck('property_id'))
             ->orderByDesc('p.paid_on')->orderByDesc('p.id')
-            ->get(['p.id', 'p.property_id', 'p.paid_on', 'p.branch_id', 'p.branch_group_id', 'p.gross_minor', 'p.company_minor', 'p.note']);
+            ->get(['p.id', 'p.property_id', 'p.paid_on', 'p.branch_id', 'p.branch_group_id', 'p.gross_minor', 'p.target_minor', 'p.company_minor', 'p.note']);
         $shares = DB::table('advertising_payouts as a')->leftJoin('users as u', 'u.id', '=', 'a.agent_id')
             ->whereIn('a.payment_id', $receipts->pluck('id'))->orderBy('u.name')
             ->get(['a.payment_id', 'a.agent_id', 'u.name', 'a.amount_minor'])->groupBy('payment_id');
@@ -65,9 +65,9 @@ final class AdvertisingReport
 
     private function normalize(object $row): void
     {
-        foreach (['gross_minor', 'company_minor', 'selected_minor', 'payment_count'] as $key) {
+        foreach (['gross_minor', 'target_minor', 'company_minor', 'selected_minor', 'payment_count'] as $key) {
             $row->$key = (int) ($row->$key ?? 0);
         }
-        $row->agents_minor = $row->gross_minor - $row->company_minor;
+        $row->agents_minor = $row->gross_minor - $row->company_minor - $row->target_minor;
     }
 }

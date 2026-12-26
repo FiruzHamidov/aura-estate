@@ -20,7 +20,7 @@ final class AdvertisingIncome
         if ($company) {
             $query->when($branch, fn ($q) => $q->where('p.branch_id', $branch))
                 ->when($group, fn ($q) => $q->where('p.branch_group_id', $group))
-                ->select('p.id', 'p.property_id', 'p.paid_on', 'p.gross_minor', 'p.company_minor as amount_minor');
+                ->select('p.id', 'p.property_id', 'p.paid_on', 'p.gross_minor', 'p.target_minor', 'p.company_minor as amount_minor');
         } else {
             \App\Support\BranchVisibility::apply($query, 'u.branch_id');
             $query->join('advertising_payouts as a', 'a.payment_id', '=', 'p.id')
