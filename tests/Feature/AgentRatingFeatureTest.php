@@ -562,6 +562,41 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         self::assertSame(5000, collect($personal->json('metrics'))->firstWhere('key', 'revenue')['value']);
     }
 
+    public function test_dashboard_filters_by_visible_branch_and_group_without_double_counting(): void
+    {
+        \Illuminate\Support\Facades\Schema::table('branches', fn ($t) => $t->boolean('is_hidden')->default(false));
+        \Illuminate\Support\Facades\Schema::table('properties', fn ($t) => $t->string('offer_type')->default('sale'));
+        DB::table('branches')->insert(['id' => 2, 'name' => 'Второй']);
+        DB::table('branches')->insert(['id' => 3, 'name' => 'Скрытый', 'is_hidden' => true]);
+        DB::table('branch_groups')->insert(['id' => 3, 'branch_id' => 2, 'name' => 'Группа 3']);
+        \Illuminate\Support\Facades\Schema::table('branch_groups', fn ($t) => $t->boolean('is_archived')->default(false));
+        DB::table('branch_groups')->insert(['id' => 4, 'branch_id' => 1, 'name' => 'Архив', 'is_archived' => true]);
+        $closer = $this->user('agent', 3);
+        $closer->forceFill(['branch_id' => 2])->saveQuietly();
+        $sale = $this->property(['sale_user_id' => $closer->id, 'company_commission_amount' => 3340, 'company_commission_currency' => 'TJS']);
+        $this->participant($sale, $this->agent, '50', 'partner');
+        $this->participant($sale, $closer, '100');
+        $rent = $this->property(['moderation_status' => 'rented', 'company_commission_amount' => 100, 'company_commission_currency' => 'TJS']);
+        DB::table('properties')->where('id', $rent->id)->update(['offer_type' => 'rent']);
+        $this->participant($rent, $this->agent, '50');
+        $url = '/api/agent-dashboard?month=2026-11';
+        $this->getJson($url)->assertOk()->assertJsonCount(2, 'branches')->assertJsonCount(3, 'groups')->assertJsonPath('metrics.0.value', 344000);
+        $this->getJson($url.'&branch_group_id=4')->assertForbidden();
+        foreach (['all' => 1, 'sale' => 1, 'rental' => 0] as $kind => $count) {
+            $response = $this->getJson($url.'&kind='.$kind.'&branch_id=2&branch_group_id=3')->assertOk()
+                ->assertJsonPath('scope_label', 'Второй · Группа 3')->assertJsonPath('metrics.0.value', 334000 * $count)
+                ->assertJsonPath('metrics.1.value', $count)->assertJsonCount($count, 'metrics.1.listings');
+            self::assertSame(334000 * $count, array_sum(array_column($response->json('metrics.0.series'), 'value')));
+        }
+        $this->getJson($url.'&branch_id=1')->assertOk()->assertJsonPath('metrics.0.value', 10000);
+        $this->getJson($url.'&branch_group_id=2')->assertOk()->assertJsonPath('metrics.1.value', 0);
+        $this->getJson($url.'&branch_id=1&branch_group_id=3')->assertForbidden();
+        $this->getJson($url.'&branch_id=3')->assertForbidden();
+        Sanctum::actingAs($this->agent);
+        $this->getJson($url)->assertOk()->assertJsonCount(0, 'branches')->assertJsonCount(0, 'groups');
+        $this->getJson($url.'&branch_id=1')->assertForbidden();
+    }
+
     public function test_accounting_dashboard_matches_admin_without_rating_or_admin_access(): void
     {
         DB::table('branches')->insert(['id' => 2, 'name' => 'Бухгалтерия']);
