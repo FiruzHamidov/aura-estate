@@ -16,7 +16,7 @@ final class RatingReport
     public function build(User $actor, string $month, string $category, ?string $requestedScope): array
     {
         $scope = $this->access->resolve($actor, $requestedScope);
-        abort_if($category === 'offices' && $scope === 'own', 403, 'Для рейтинга офисов нужен доступ к результатам группы или филиала.');
+        abort_if($category === 'offices' && ($scope === 'own' || ! $this->access->canViewOffices($actor)), 403, 'Рейтинг офисов недоступен.');
 
         return DB::transaction(function () use ($actor, $month, $category, $scope) {
             $start = CarbonImmutable::parse($month.'-01', 'Asia/Dushanbe');
@@ -146,13 +146,6 @@ final class RatingReport
                     unset($details[$id]);
                 }
                 unset($row);
-                foreach ($officeRows as &$office) {
-                    $ids = $offices[$office['office_id']]['_agents'];
-                    if (! in_array($actor->role?->slug, ['rop', 'branch_director'], true) || array_diff_key($ids, $members)) {
-                        $office['score_minor'] = null;
-                    }
-                }
-                unset($office);
             }
             $excluded = count($incomplete);
             $me = collect($rows)->firstWhere('agent_id', $actor->id) ?? ['agent_id' => $actor->id, 'name' => $actor->name, 'photo' => $actor->photo,
@@ -205,6 +198,7 @@ final class RatingReport
         abort_unless(hash_equals($row->access_hash, $this->access->fingerprint($actor, $this->access->amountMembers($actor))), 403, 'Права изменились. Обновите рейтинг.');
 
         $payload = $this->payloadOf($row);
+        abort_if($payload['category'] === 'offices' && ! $this->access->canViewOffices($actor), 403);
         abort_unless(($payload['rules_version'] ?? null) === self::VERSION, 410, 'Правила расчёта обновлены. Обновите рейтинг.');
 
         return $payload;
