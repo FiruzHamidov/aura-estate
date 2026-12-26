@@ -1230,6 +1230,11 @@ unset($definition);
 $permissions['property_reports.cancelled_deposits.refund'] = ['group'=>'Общие отчёты по недвижимости', 'name'=>'Возврат отменённого залога', 'description'=>'Регистрация возврата и места хранения остатка в доступных отменах с историей. Бухгалтер и администраторы также могут уточнять валюту и подтверждать удержания в доход компании. Не меняет сделку или исходную сумму залога.', 'roles'=>['accountant','admin','superadmin'], 'sensitive'=>true];
 $permissions['properties.deposit.custody'] = ['group'=>'Недвижимость', 'name'=>'Учёт держателей залога', 'description'=>'Просмотр формы сделки и изменение только распределения залога по держателям и примечания. Не меняет сумму залога, статус или условия продажи.', 'roles'=>['accountant','admin','superadmin'], 'sensitive'=>true];
 $permissions['properties.closed.view']['roles'][] = 'accountant';
+$permissions['properties.advertising.manage'] = [
+    'group' => 'Недвижимость', 'name' => 'Оплата рекламы объявлений',
+    'description' => 'Просмотр, регистрация и отмена платежей за рекламу с распределением дохода между компанией и агентами.',
+    'roles' => ['accountant', 'admin', 'superadmin'], 'sensitive' => true,
+];
 $permissions['properties.sale.adjust_split'] = [
     'group' => 'Недвижимость', 'name' => 'Корректировка спорной продажи и дополнение аренды',
     'description' => 'Изменение долей компании и участников закрытой продажи без изменения комиссии и состава сотрудников. Дополнение старых аренд с сохранением дохода компании.',

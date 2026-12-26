@@ -722,6 +722,9 @@ Route::middleware(['auth:sanctum', 'active.user', 'daily.report'])->group(functi
         Route::patch('/bookings/{id}', [BookingController::class, 'update']);
         Route::get('/bookings/agents-report', [BookingController::class, 'agentsReport']);
 
+        Route::get('/properties/{property}/advertising-payments', [\App\Http\Controllers\AdvertisingPaymentController::class, 'index'])->whereNumber('property');
+        Route::post('/properties/{id}/advertising-payments', [\App\Http\Controllers\AdvertisingPaymentController::class, 'store'])->whereNumber('id');
+        Route::post('/properties/{id}/advertising-payments/{payment}/void', [\App\Http\Controllers\AdvertisingPaymentController::class, 'voidPayment'])->whereNumber(['id','payment']);
         Route::post('/properties/{id}/rental-commission', [\App\Http\Controllers\SaleSplitController::class, 'completeRental'])->whereNumber('id');
         Route::post('/properties/{id}/sale-split', [\App\Http\Controllers\SaleSplitController::class, 'store'])->whereNumber('id');
         Route::get('/properties/{id}/deposit-custody', [\App\Http\Controllers\PropertyDepositCustodyController::class, 'show'])->whereNumber('id');

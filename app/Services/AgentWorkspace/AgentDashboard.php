@@ -92,6 +92,13 @@ final class AgentDashboard
                 $metrics[$metric]['value'] += $value;
             }
         };
+        $advertising = app(AdvertisingIncome::class)->entries(
+            $start->toDateString(), $lastDay->toDateString(), $kind, $companyIncome, $overview ? null : $actor->id, $branchId, $groupId
+        );
+        foreach ($advertising as $entry) {
+            $add('revenue', $entry->paid_on, $entry->amount_minor);
+        }
+        $metrics['revenue']['method'] .= ' Реклама учитывается по дате оплаты, без увеличения числа сделок.';
         $undated = ['sale' => 0, 'rental' => 0];
         $details = ['revenue' => [], 'deals' => []];
         foreach ($this->listings->forMonth($month, withClosingOrganization: $branchId !== null) as $closing) {
@@ -254,7 +261,7 @@ final class AgentDashboard
             $metric['series'] = array_map(fn ($date, $value) => ['date' => $date, 'value' => $metric['status'] === 'unavailable' ? null : $value], array_keys($metric['series']), $metric['series']);
         }
 
-        return ['cancellations'=>$cancellations, 'month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
+        return ['advertising'=>$advertising, 'cancellations'=>$cancellations, 'month' => $month, 'kind' => $kind, 'undated_closings' => $undated, 'timezone' => 'Asia/Dushanbe', 'currency' => 'TJS', 'as_of' => $now->utc()->toIso8601String(),
             'branches' => $branches->values(), 'groups' => $groups->values(), 'branch_id' => $branchId, 'branch_group_id' => $groupId,
             'scope' => $groupId ? 'group' : ($branchId ? 'branch' : ($overview ? 'all' : 'own')), 'scope_label' => $scopeLabel, 'data_source' => 'listing_participants', 'agent_id' => $actor->id, 'metrics' => array_values($metrics), 'goals' => $goals, 'can_view_rating' => $actor->hasPermission('agent_rating.view')];
     }

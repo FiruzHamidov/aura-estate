@@ -657,6 +657,34 @@ class AgentRatingFeatureTest extends KpiResultsFeatureTest
         $this->getJson($url)->assertOk()->assertJsonPath('scope', 'own');
     }
 
+    public function test_advertising_is_income_without_a_closing_and_private_to_each_agent(): void
+    {
+        (require database_path('migrations/2026_12_26_193000_create_advertising_payments.php'))->up();
+        $other = $this->user('agent', 2);
+        $id = DB::table('advertising_payments')->insertGetId([
+            'request_id'=>(string) Str::uuid(), 'property_id'=>111, 'kind'=>'rental', 'paid_on'=>'2026-11-01',
+            'received_by'=>$this->confirmer->id, 'gross_minor'=>100001, 'company_minor'=>70000,
+            'created_at'=>now(), 'branch_id'=>1, 'branch_group_id'=>1,
+        ]);
+        DB::table('advertising_payouts')->insert([
+            ['payment_id'=>$id, 'agent_id'=>$this->agent->id, 'amount_minor'=>20000],
+            ['payment_id'=>$id, 'agent_id'=>$other->id, 'amount_minor'=>10001],
+        ]);
+        $url = '/api/agent-dashboard?month=2026-11';
+        Sanctum::actingAs($this->confirmer);
+        $this->getJson($url)->assertOk()->assertJsonPath('metrics.0.value', 70000)
+            ->assertJsonPath('metrics.1.value', 0)->assertJsonPath('advertising.0.gross_minor', 100001);
+        $this->getJson($url.'&branch_id=1&branch_group_id=1')->assertOk()->assertJsonPath('metrics.0.value', 70000);
+        $this->getJson($url.'&branch_group_id=2')->assertOk()->assertJsonPath('metrics.0.value', 0);
+        $this->getJson('/api/agent-dashboard?month=2026-10')->assertOk()->assertJsonCount(0, 'advertising');
+        $this->getJson($url.'&kind=sale')->assertJsonPath('metrics.0.value', 0);
+        Sanctum::actingAs($this->agent);
+        $this->getJson($url.'&kind=rental')->assertOk()->assertJsonPath('metrics.0.value', 20000)
+            ->assertJsonCount(1,'advertising')->assertJsonMissingPath('advertising.0.gross_minor');
+        DB::table('advertising_payments')->where('id',$id)->update(['voided_at'=>now()]);
+        $this->getJson($url)->assertJsonPath('metrics.0.value', 0);
+    }
+
     public function test_dashboard_details_reconcile_totals_and_do_not_expose_other_agents_income(): void
     {
         $helper = $this->user('agent', 2);

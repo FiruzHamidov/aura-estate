@@ -39,6 +39,15 @@ class EnsureUserIsNotClient
             return $next($request);
         }
 
+        if (in_array($action, [
+            \App\Http\Controllers\AdvertisingPaymentController::class.'@index',
+            \App\Http\Controllers\AdvertisingPaymentController::class.'@store',
+            \App\Http\Controllers\AdvertisingPaymentController::class.'@voidPayment',
+        ], true)) {
+            abort_unless($user?->hasPermission('properties.advertising.manage'), 403);
+            return $next($request);
+        }
+
         if (in_array($action, [\App\Http\Controllers\SaleSplitController::class.'@store',
             \App\Http\Controllers\SaleSplitController::class.'@completeRental'], true)) {
             abort_unless($user?->hasPermission('properties.sale.adjust_split'), 403);

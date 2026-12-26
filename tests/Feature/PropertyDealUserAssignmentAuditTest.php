@@ -664,6 +664,38 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertNotNull($property->sold_at);
     }
 
+    public function test_advertising_payment_is_balanced_scoped_and_reversible(): void
+    {
+        [$admin, $property] = $this->workflowFixture();
+        (require database_path('migrations/2026_12_26_193000_create_advertising_payments.php'))->up();
+        $role = Role::create(['name'=>'Agent', 'slug'=>'agent']);
+        $first = $this->makeUser($role, $admin->branch_id, 'first');
+        $second = $this->makeUser($role, $admin->branch_id, 'second');
+        $url = '/api/properties/'.$property->id.'/advertising-payments';
+        $data = ['request_id'=>(string) \Illuminate\Support\Str::uuid(), 'paid_on'=>now('Asia/Dushanbe')->toDateString(),
+            'gross_minor'=>100001, 'company_minor'=>70000, 'agents'=>[
+                ['agent_id'=>$first->id, 'amount_minor'=>20000], ['agent_id'=>$second->id, 'amount_minor'=>10001],
+            ]];
+        Sanctum::actingAs($first);
+        $this->getJson($url)->assertForbidden();
+        $this->postJson($url, $data)->assertForbidden();
+        Sanctum::actingAs($this->makeUser(Role::create(['name'=>'Accountant','slug'=>'accountant']), $admin->branch_id, 'cashier'));
+        $this->getJson($url)->assertOk()->assertJsonPath('published', true);
+        $this->postJson($url, ['company_minor'=>70001] + $data)->assertUnprocessable();
+        $id = $this->postJson($url, $data)->assertCreated()->json('id');
+        $this->postJson($url, $data)->assertOk()->assertJsonPath('id', $id);
+        $this->postJson($url, ['gross_minor'=>100002, 'company_minor'=>70001] + $data)->assertConflict();
+        $this->getJson($url)->assertJsonCount(1, 'payments')->assertJsonCount(2, 'payments.0.agents');
+        $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid(), 'agents'=>[], 'company_minor'=>100001] + $data)->assertCreated();
+        $this->getJson($url)->assertJsonCount(2, 'payments');
+        $property->forceFill(['publication_status'=>'archived'])->saveQuietly();
+        $this->postJson($url, ['request_id'=>(string) \Illuminate\Support\Str::uuid()] + $data)->assertUnprocessable();
+        Sanctum::actingAs($admin);
+        $this->postJson("$url/$id/void", [])->assertUnprocessable();
+        $this->postJson("$url/$id/void", ['reason'=>'Ошибка ввода'])->assertNoContent();
+        $this->getJson($url)->assertJsonPath('payments.1.void_reason', 'Ошибка ввода');
+    }
+
     private function workflowFixture(): array
     {
         (require database_path('migrations/2026_09_04_100000_add_property_moderation_workflow.php'))->up();
@@ -709,6 +741,22 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $payload['agents'] = [...$rows, $rows[0]];
         $this->postJson($url, $payload)->assertUnprocessable()->assertJsonValidationErrors('agents.8.agent_id', 'details.errors');
         $this->assertEquals(3, $property->fresh()->moderation_version);
+    }
+
+    public function test_advertising_permission_migration_is_audited_and_idempotent(): void
+    {
+        (require database_path('migrations/2026_10_10_000000_add_role_permissions.php'))->up();
+        foreach (['admin', 'superadmin', 'accountant', 'agent'] as $slug) {
+            Role::create(['name' => $slug, 'slug' => $slug])->forceFill(['permissions' => ['properties.list.internal']])->save();
+        }
+        $migration = require database_path('migrations/2026_12_26_193100_grant_advertising_payments.php');
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseCount('role_permission_audits', 3);
+        foreach (Role::all() as $role) {
+            $this->assertSame($role->slug !== 'agent', $role->hasPermission('properties.advertising.manage'));
+            $this->assertTrue($role->hasPermission('properties.list.internal'));
+        }
     }
 
     public function test_sale_split_permission_migration_is_audited_and_idempotent(): void
