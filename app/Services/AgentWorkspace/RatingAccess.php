@@ -84,11 +84,16 @@ final class RatingAccess
         abort(403, 'Сделка вне области доступа.');
     }
 
+    public function canViewOffices(User $actor): bool
+    {
+        return in_array($actor->role?->slug, ['admin', 'superadmin', 'accountant'], true);
+    }
+
     /** Null allows all amounts within the already authorized ranking scope. */
     public function amountMembers(User $actor): ?array
     {
         $role = $actor->role?->slug;
-        if (in_array($role, ['admin', 'superadmin', 'accountant'], true)) {
+        if ($this->canViewOffices($actor)) {
             return null;
         }
         if (! in_array($role, ['branch_director', 'rop'], true) || ! $actor->branch_id) {
