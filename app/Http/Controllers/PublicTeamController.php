@@ -5,11 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\Booking;
 use App\Models\Property;
 use App\Models\User;
+use App\Services\AgentWorkspace\CommissionMath;
+use App\Services\AgentWorkspace\ListingPerformance;
+use App\Support\BranchVisibility;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 
@@ -52,7 +54,7 @@ class PublicTeamController extends Controller
         [$from, $to] = $this->resolveDateRange([]);
         // Use the same current-month rankings and tie breakers as the honor board.
         $rankings = [
-            $this->salesByCountRows($from, $to, null, 10),
+            $this->agentRatingRows($from, $to, null, 10),
             $this->showsRows($from, $to, null, 10),
             $this->addedRows($from, $to, null, 10),
         ];
@@ -84,19 +86,6 @@ class PublicTeamController extends Controller
         return $featured;
     }
 
-    private function resolveSaleAgentColumn(): ?string
-    {
-        if (Schema::hasColumn('properties', 'sale_agent_id')) {
-            return 'sale_agent_id';
-        }
-
-        if (Schema::hasColumn('properties', 'sale_user_id')) {
-            return 'sale_user_id';
-        }
-
-        return null;
-    }
-
     public function hallOfFame(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -113,14 +102,12 @@ class PublicTeamController extends Controller
         $branchId = isset($validated['branch_id']) ? (int) $validated['branch_id'] : null;
         $saleCurrency = $validated['sale_currency'] ?? 'TJS';
 
-        $salesByCountRows = $this->salesByCountRows($from, $to, $branchId, $limit);
-        $salesByAmountRows = $this->salesByAmountRows($from, $to, $branchId, $saleCurrency, $limit);
+        $agentRatingRows = $this->agentRatingRows($from, $to, $branchId, $limit);
         $showsRows = $this->showsRows($from, $to, $branchId, $limit);
         $addedRows = $this->addedRows($from, $to, $branchId, $limit);
 
         $userIds = collect()
-            ->merge($salesByCountRows->pluck('agent_id'))
-            ->merge($salesByAmountRows->pluck('agent_id'))
+            ->merge($agentRatingRows->pluck('agent_id'))
             ->merge($showsRows->pluck('agent_id'))
             ->merge($addedRows->pluck('agent_id'))
             ->filter()
@@ -145,7 +132,7 @@ class PublicTeamController extends Controller
                     'best_sales_by_count' => $this->buildNomination(
                         'Лучший продажник',
                         'sold_count',
-                        $salesByCountRows,
+                        $agentRatingRows,
                         $users
                     ),
                     'most_showings_added' => $this->buildNomination(
@@ -178,7 +165,7 @@ class PublicTeamController extends Controller
             return [$from, $to];
         }
 
-        $now = Carbon::now();
+        $now = Carbon::now('Asia/Dushanbe');
         $period = $validated['period'] ?? 'month';
 
         return match ($period) {
@@ -202,87 +189,28 @@ class PublicTeamController extends Controller
             );
     }
 
-    private function salesByCountRows(Carbon $from, Carbon $to, ?int $branchId, int $limit): Collection
+    private function agentRatingRows(Carbon $from, Carbon $to, ?int $branchId, int $limit): Collection
     {
-        $saleAgentColumn = $this->resolveSaleAgentColumn();
-        $fallbackAgentExpr = $saleAgentColumn
-            ? "COALESCE(properties.{$saleAgentColumn}, properties.agent_id)"
-            : 'properties.agent_id';
+        $public = $this->publicAgentsQuery($branchId);
+        BranchVisibility::apply($public, 'users.branch_id');
+        $eligible = $public->pluck('users.id')->flip();
+        $listings = app(ListingPerformance::class);
+        $agents = [];
+        foreach ($listings->forPeriod($from->toImmutable(), $to->toImmutable()->addSecond()) as $closing) {
+            foreach ($closing['participants'] as $participant) {
+                if ($eligible->has($participant['agent_id'])) {
+                    $listings->recordContribution($agents, $closing, $participant);
+                }
+            }
+        }
+        foreach ($agents as $id => $agent) {
+            $agents[$id]['deal_count'] = count($agent['_deals']);
+        }
 
-        $activitySub = Property::query()
-            ->joinSub(
-                $this->publicAgentsQuery($branchId)->select('users.id'),
-                'agents',
-                fn ($join) => $join->on('agents.id', '=', 'properties.created_by')
-            )
-            ->whereBetween('properties.created_at', [$from, $to])
-            ->whereNotIn('properties.moderation_status', ['sold', 'rented', 'sold_by_owner'])
-            ->selectRaw('properties.created_by as agent_id')
-            ->selectRaw('COUNT(*) as total_count')
-            ->selectRaw("SUM(CASE WHEN properties.moderation_status = 'approved' THEN 1 ELSE 0 END) as approved_count")
-            ->groupBy('properties.created_by');
-
-        $salesSub = DB::table('property_agent_sales as sales')
-            ->join('properties', 'properties.id', '=', 'sales.property_id')
-            ->joinSub(
-                $this->publicAgentsQuery($branchId)->select('users.id'),
-                'agents',
-                fn ($join) => $join->on('agents.id', '=', 'sales.agent_id')
-            )
-            ->whereIn('properties.moderation_status', ['sold', 'rented'])
-            ->whereBetween('properties.sold_at', [$from, $to])
-            ->selectRaw('sales.agent_id as agent_id, sales.property_id as property_id');
-
-        $fallbackSub = DB::table('properties')
-            ->leftJoin('property_agent_sales as sales', 'sales.property_id', '=', 'properties.id')
-            ->joinSub(
-                $this->publicAgentsQuery($branchId)->select('users.id'),
-                'agents',
-                fn ($join) => $join->on('agents.id', '=', DB::raw($fallbackAgentExpr))
-            )
-            ->whereIn('properties.moderation_status', ['sold', 'rented'])
-            ->whereBetween('properties.sold_at', [$from, $to])
-            ->whereNull('sales.property_id')
-            ->selectRaw("$fallbackAgentExpr as agent_id, properties.id as property_id");
-
-        return DB::query()
-            ->fromSub($salesSub->unionAll($fallbackSub), 'sales_union')
-            ->leftJoinSub(
-                $activitySub,
-                'activity',
-                fn ($join) => $join->on('activity.agent_id', '=', 'sales_union.agent_id')
-            )
-            ->selectRaw('sales_union.agent_id, COUNT(DISTINCT sales_union.property_id) as sold_count')
-            ->selectRaw('MAX(COALESCE(activity.approved_count, 0)) as approved_count')
-            ->selectRaw('MAX(COALESCE(activity.total_count, 0)) as total_count')
-            ->groupBy('sales_union.agent_id')
-            ->orderByDesc('sold_count')
-            ->orderByDesc('approved_count')
-            ->orderByDesc('total_count')
-            ->orderByDesc('sales_union.agent_id')
-            ->limit($limit)
-            ->get();
-    }
-
-    private function salesByAmountRows(Carbon $from, Carbon $to, ?int $branchId, string $currency, int $limit): Collection
-    {
-        return DB::table('property_agent_sales as sales')
-            ->join('properties', 'properties.id', '=', 'sales.property_id')
-            ->joinSub(
-                $this->publicAgentsQuery($branchId)->select('users.id'),
-                'agents',
-                fn ($join) => $join->on('agents.id', '=', 'sales.agent_id')
-            )
-            ->where('properties.moderation_status', 'sold')
-            ->whereBetween('properties.sold_at', [$from, $to])
-            ->where('properties.actual_sale_currency', $currency)
-            ->whereNotNull('properties.actual_sale_price')
-            ->selectRaw('sales.agent_id, ROUND(SUM(properties.actual_sale_price), 2) as sale_amount')
-            ->groupBy('sales.agent_id')
-            ->orderByDesc('sale_amount')
-            ->orderByDesc('sales.agent_id')
-            ->limit($limit)
-            ->get();
+        // Keep the existing public key and counts, but never expose the commission used to rank.
+        return collect(CommissionMath::rank($agents))
+            ->whereNotNull('rank')->take($limit)->values()
+            ->map(fn ($row) => (object) ['agent_id' => $row['agent_id'], 'sold_count' => $row['deal_count'], 'rank' => $row['rank']]);
     }
 
     private function showsRows(Carbon $from, Carbon $to, ?int $branchId, int $limit): Collection
@@ -368,6 +296,7 @@ class PublicTeamController extends Controller
 
                 return [
                     'agent' => $this->transformUser($user),
+                    ...(isset($row->rank) ? ['rank' => $row->rank] : []),
                     $metricKey => $this->normalizeMetricValue($row->{$metricKey} ?? 0),
                 ];
             })
