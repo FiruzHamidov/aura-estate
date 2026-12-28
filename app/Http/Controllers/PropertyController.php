@@ -2711,7 +2711,8 @@ class PropertyController extends Controller
         return \Illuminate\Support\Facades\DB::transaction(function () use ($user, $property, $data) {
             [$actor, $locked] = app(\App\Services\GroupAccess\GroupRecordWriteLock::class)->acquire($user, $property, null, null);
             app(\App\Support\RopGroupAccess::class)->ensureVisible($actor, $locked);
-            abort_unless($this->moderationAccess->canEdit($actor, $locked) && $actor->hasPermission('properties.duplicates.view'), 403);
+            abort_unless(($this->moderationAccess->canEdit($actor, $locked) && $actor->hasPermission('properties.duplicates.view'))
+                || $this->moderationAccess->canClarifyAsSupervisor($actor, $locked), 403);
             app(\App\Services\PropertyDuplicate\UnitClarification::class)->submit($locked, $actor, $data);
             return response()->noContent();
         }, 3);

@@ -122,7 +122,9 @@ final class DuplicateStatus
                 $extra = $status === 'clarify' ? UnitClarification::fields($property, $case, $user, $item->id) : [];
                 if (!empty($evidence['probable_duplicate'])) {
                     $extra['probable_duplicate'] = true;
-                    $extra['can_clarify'] = false;
+                    if (empty($extra['supervisor_clarification'])) {
+                        $extra['can_clarify'] = false;
+                    }
                 }
                 $extra['exact_photos'] = $evidence['photos']['exact'] ?? 0;
                 $extra['common_matches'] = $evidence['photos']['common_matches'] ?? 0;
