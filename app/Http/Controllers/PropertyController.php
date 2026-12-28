@@ -293,6 +293,7 @@ class PropertyController extends Controller
         $refreshState ??= $this->listingDateRefreshState($property);
 
         return array_merge($workflow, [
+            'can_receive_advertising' => $user && \App\Services\AdvertisingAccess::receives($user, $property),
             'can_complete_rental' => $user && ! \App\Support\ClientPresentation::enabled()
                 && $this->moderationAccess->canCompleteRental($user, $property),
             'can_adjust_sale_split' => $user && $this->moderationAccess->canAdjustSaleSplit($user, $property),

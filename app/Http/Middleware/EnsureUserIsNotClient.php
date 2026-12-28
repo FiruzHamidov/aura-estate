@@ -41,8 +41,15 @@ class EnsureUserIsNotClient
 
         if (in_array($action, [
             \App\Http\Controllers\AdvertisingPaymentController::class.'@index',
-            \App\Http\Controllers\AdvertisingPaymentController::class.'@report',
             \App\Http\Controllers\AdvertisingPaymentController::class.'@store',
+        ], true)) {
+            // The controller verifies the property scope, including after the write lock.
+            abort_unless($user?->hasPermission('properties.edit') || $user?->hasPermission('properties.advertising.manage'), 403);
+            return $next($request);
+        }
+
+        if (in_array($action, [
+            \App\Http\Controllers\AdvertisingPaymentController::class.'@report',
             \App\Http\Controllers\AdvertisingPaymentController::class.'@voidPayment',
         ], true)) {
             abort_unless($user?->hasPermission('properties.advertising.manage'), 403);

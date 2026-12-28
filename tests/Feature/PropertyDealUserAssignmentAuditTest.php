@@ -664,6 +664,52 @@ class PropertyDealUserAssignmentAuditTest extends TestCase
         $this->assertNotNull($property->sold_at);
     }
 
+    public function test_advertising_receivers_are_scoped_and_cannot_manage_payments(): void
+    {
+        [$admin, $property] = $this->workflowFixture();
+        Schema::table("users", fn (Blueprint $table) => $table->softDeletes());
+        Schema::table('properties', fn (Blueprint $table) => $table->unsignedBigInteger('branch_group_id')->nullable());
+        foreach (['2026_03_09_120000_create_branch_groups_table','2026_09_08_120000_create_rop_group_access',
+            '2026_12_26_193000_create_advertising_payments','2026_12_26_200000_add_target_to_advertising_payments'] as $migration) {
+            (require database_path("migrations/$migration.php"))->up();
+        }
+        $branch = $admin->branch_id;
+        $group = DB::table('branch_groups')->insertGetId(['name'=>'Team','branch_id'=>$branch]);
+        $agent = $this->makeUser(Role::create(['name'=>'Agent','slug'=>'agent']), $branch, 'agent');
+        $agent->forceFill(['branch_group_id'=>$group])->save();
+        $rop = $this->makeUser(Role::create(['name'=>'ROP','slug'=>'rop']), $branch, 'rop');
+        $rop->supervisedGroups()->attach($group);
+        $director = $this->makeUser(Role::create(['name'=>'Director','slug'=>'branch_director']), $branch, 'director');
+        $outside = $this->makeUser($agent->role, Branch::create(['name'=>'Other'])->id, 'outside');
+        $property->forceFill(['agent_id'=>$agent->id,'branch_id'=>$branch,'branch_group_id'=>$group])->saveQuietly();
+        $url = "/api/properties/$property->id/advertising-payments";
+        foreach ([$agent, $rop, $director] as $actor) {
+            Sanctum::actingAs($actor);
+            $this->getJson($url)->assertOk()->assertJsonPath('can_void',false)->assertJsonCount(0,'payments')
+                ->assertJsonFragment(['id'=>$agent->id,'name'=>$agent->name])->assertJsonMissing(['name'=>$outside->name]);
+            $data = ['request_id'=>(string) \Illuminate\Support\Str::uuid(), 'paid_on'=>now('Asia/Dushanbe')->toDateString(),
+                'gross_minor'=>100000,'company_minor'=>60000,'target_minor'=>30000,
+                'agents'=>[['agent_id'=>$agent->id,'amount_minor'=>10000]]];
+            $this->postJson($url, ['agents'=>[['agent_id'=>$outside->id,'amount_minor'=>10000]]]+$data)->assertStatus($actor === $rop ? 403 : 422);
+            $payment = $this->postJson($url, $data)->assertCreated()->json('id');
+            $this->getJson($url)->assertJsonCount(1,'payments')->assertJsonPath('payments.0.received_by',$actor->id);
+            $this->postJson("$url/$payment/void", ['reason'=>'Test'])->assertForbidden();
+            $this->getJson('/api/reports/advertising')->assertForbidden();
+        }
+        Sanctum::actingAs($admin);
+        $this->getJson($url)->assertJsonPath('can_void',true)->assertJsonCount(3,'payments');
+        $rop->supervisedGroups()->detach();
+        $director->forceFill(['branch_id'=>$outside->branch_id])->save();
+        foreach ([$outside, $director, $rop] as $actor) {
+            Sanctum::actingAs($actor);
+            $this->getJson($url)->assertStatus($actor === $rop ? 404 : 403);
+            $this->postJson($url, $data)->assertForbidden();
+        }
+        $property->forceFill(['moderation_status'=>'sold','publication_status'=>'archived'])->saveQuietly();
+        Sanctum::actingAs($agent);
+        $this->getJson($url)->assertForbidden();
+    }
+
     public function test_advertising_payment_is_balanced_scoped_and_reversible(): void
     {
         [$admin, $property] = $this->workflowFixture();

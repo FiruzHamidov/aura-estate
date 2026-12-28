@@ -5,7 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Property;
 use App\Models\User;
 use App\Services\GroupAccess\PropertyWriteLock;
-use App\Support\ClientPresentation;
+use App\Services\AdvertisingAccess;
+use App\Support\RopGroupAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,17 +16,21 @@ final class AdvertisingPaymentController extends Controller
 {
     public function __construct(private PropertyWriteLock $lock) {}
 
-    private function authorizePayment(User $user): void
+    private function authorizePayment(User $user, ?Property $property = null): void
     {
-        abort_unless(! ClientPresentation::enabled() && in_array($user->role?->slug, ['accountant', 'admin', 'superadmin'], true)
-            && $user->hasPermission('properties.advertising.manage')
-            && $user->hasPermission('property_reports.scope.all'), 403);
+        abort_unless($property ? AdvertisingAccess::receives($user, $property) : AdvertisingAccess::manages($user), 403);
         abort_unless(Schema::hasTable('advertising_payments') && Schema::hasTable('advertising_payouts'), 503);
     }
 
-    private function agents()
+    private function agents(User $user)
     {
-        return User::query()->activeForSelection()->whereHas('role', fn ($r) => $r->withPermission('users.subject.public_agent'));
+        $query = $user->role?->slug === 'rop' ? app(RopGroupAccess::class)->employees($user) : User::query();
+        $query->activeForSelection()->whereHas('role', fn ($r) => $r->withPermission('users.subject.public_agent'));
+        return match ($user->role?->slug) {
+            'agent' => $query->whereKey($user->id),
+            'branch_director' => $query->where('users.branch_id', $user->branch_id),
+            default => $query,
+        };
     }
 
     public function report(Request $request, \App\Services\AdvertisingReport $report)
@@ -48,8 +53,11 @@ final class AdvertisingPaymentController extends Controller
 
     public function index(Request $request, Property $property)
     {
-        $this->authorizePayment($request->user());
+        $user = $request->user();
+        $this->authorizePayment($user, $property);
+        $manager = AdvertisingAccess::manages($user);
         $rows = DB::table('advertising_payments')->where('property_id', $property->id)
+            ->when(!$manager, fn ($q) => $q->where('received_by', $user->id))
             ->orderByDesc('paid_on')->orderByDesc('id')->get();
         $payouts = DB::table('advertising_payouts as a')->leftJoin('users as u', 'u.id', '=', 'a.agent_id')
             ->whereIn('payment_id', $rows->pluck('id'))->get(['payment_id', 'agent_id', 'amount_minor', 'u.name'])->groupBy('payment_id');
@@ -61,14 +69,14 @@ final class AdvertisingPaymentController extends Controller
             $row->voided_by_name = $names->get($row->voided_by);
         }
 
-        return response()->json(['payments' => $rows,
-            'agents' => $this->agents()->orderBy('name')->get(['id', 'name'])->toBase()->map->only(['id', 'name'])])
+        return response()->json(['payments' => $rows, 'can_void' => $manager,
+            'agents' => $this->agents($user)->orderBy('name')->get(['id', 'name'])->toBase()->map->only(['id', 'name'])])
             ->header('Cache-Control', 'private, no-store');
     }
 
     public function store(Request $request, int $id)
     {
-        $this->authorizePayment($request->user());
+        $this->authorizePayment($request->user(), Property::findOrFail($id));
         $data = $request->validate([
             'request_id' => 'required|uuid', 'paid_on' => 'required|date_format:Y-m-d|after_or_equal:2020-01-01|before_or_equal:'.now('Asia/Dushanbe')->toDateString(),
             'gross_minor' => 'required|integer|between:1,99999999999', 'company_minor' => 'required|integer|between:0,99999999999',
@@ -84,7 +92,7 @@ final class AdvertisingPaymentController extends Controller
         return DB::transaction(function () use ($request, $id, $data) {
             $ids = array_column($data['agents'], 'agent_id');
             [$user, $property] = $this->lock->acquire($request->user(), $id, $ids);
-            $this->authorizePayment($user);
+            $this->authorizePayment($user, $property);
             $existing = DB::table('advertising_payments')->where('request_id', $data['request_id'])->first();
             if ($existing) {
                 $expected = collect($data['agents'])->pluck('amount_minor', 'agent_id')->map(fn ($amount) => (int) $amount)->sortKeys();
@@ -99,7 +107,7 @@ final class AdvertisingPaymentController extends Controller
 
                 return response()->json(['id' => $existing->id]);
             }
-            abort_unless($this->agents()->whereKey($ids)->count() === count($ids), 422, 'Проверьте выбранных агентов.');
+            abort_unless($this->agents($user)->whereKey($ids)->count() === count($ids), 422, 'Проверьте выбранных агентов.');
             $owner = User::find($property->agent_id ?: $property->created_by);
             $branch = $property->branch_id ?? $owner?->branch_id;
             $group = $property->branch_group_id ?? ($branch == $owner?->branch_id ? $owner?->branch_group_id : null);
