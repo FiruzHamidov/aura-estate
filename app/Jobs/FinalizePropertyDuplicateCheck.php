@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Property;
+use App\Services\PropertyDuplicate\UnfinishedApartmentReview;
 use App\Services\PropertyDuplicate\UnitClarification;
 use App\Models\PropertyModerationCase;
 use App\Services\PropertyDuplicate\DuplicateProgress;
@@ -80,6 +81,14 @@ final class FinalizePropertyDuplicateCheck
                             || (($pair['photos']['exact'] ?? 0) >= 6 && ($previous['input_hash'] ?? null) === $pair['input_hash']
                                 && (!empty($previous['probable_duplicate']) || \App\Services\PropertyDuplicate\DuplicateDecisionEngine::probable($previous)))) {
                             $pairs[$i]['probable_duplicate'] = true;
+                        }
+                        if ($decision === 'clarify' && !$case->escalated_at && !$case->decided_by
+                            && count($pairs) < 12
+                            && ($reason = UnfinishedApartmentReview::distinction($source, $other, $pairs[$i]))
+                            && !UnitClarification::missingPair($case->id, [])
+                            && !$case->duplicateCandidates()->whereNotNull('decided_by')->exists()) {
+                            $pairs[$i]['decision'] = 'different';
+                            $pairs[$i]['distinction'] = $reason;
                         }
                         $verdict = UnitClarification::review($source, $other, $case->id, $pairs[$i]);
                         if ($verdict !== $pair['decision']) {

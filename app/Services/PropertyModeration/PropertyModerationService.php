@@ -1386,7 +1386,7 @@ final class PropertyModerationService
             'duplicate' => 'Система обнаружила повторное объявление.',
             'unique' => 'Автоматическая проверка завершена. Дубли не обнаружены.',
             'failed' => 'Не удалось завершить проверку. Требуется проверка администратора.',
-            default => 'Есть спорные совпадения. Публикация ожидает решения администратора.',
+            default => \App\Services\PropertyDuplicate\DuplicateDecisionEngine::reviewReason($pairs),
         };
         if ($decision === 'clarify' && collect($pairs)->contains('probable_duplicate', true)) {
             $comment = 'Вероятный дубль. Совпадают файлы и интерьеры нескольких комнат. Требуется решение администратора.';

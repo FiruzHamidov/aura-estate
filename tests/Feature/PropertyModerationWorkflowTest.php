@@ -2546,6 +2546,59 @@ class PropertyModerationWorkflowTest extends TestCase
         }
     }
 
+    public function test_unfinished_series_needs_several_layouts_and_no_contradictory_evidence(): void
+    {
+        [$agent] = $this->users();
+        Schema::table('properties', function (Blueprint $table) {
+            $table->integer('owner_client_id')->nullable();
+            $table->integer('developer_id')->nullable();
+            $table->string('landmark')->nullable();
+        });
+        $data = ['repair_type_id'=>7, 'type_id'=>2, 'location_id'=>1, 'rooms'=>2, 'total_floors'=>20,
+            'developer_id'=>3, 'owner_client_id'=>4, 'landmark'=>'Парк'];
+        $pair = ['identity'=>false, 'legacy'=>false, 'owner'=>true, 'decision'=>'clarify',
+            'signals'=>['phone'=>20,'geo'=>5], 'conflicts'=>['floor'], 'shared_photos'=>false,
+            'photos'=>['exact'=>0,'similar'=>0], 'ai'=>['source'=>'anonymous_statistics','decision'=>'uncertain']];
+        $review = \App\Services\PropertyDuplicate\UnfinishedApartmentReview::class;
+        foreach ([55,65,80] as $area) {
+            $target = $this->publishedProperty($agent, $data + ['floor'=>10,'total_area'=>$area]);
+            $source = Property::create($this->propertyPayload($agent, $data + ['floor'=>11,'total_area'=>$area]))->fresh();
+            if ($area !== 80) $this->assertNull($review::distinction($source,$target,$pair));
+        }
+        $this->assertSame('repeated_floor_layouts', $review::distinction($source,$target,$pair));
+        foreach ([['identity'=>true],['legacy'=>true],['shared_photos'=>true],['probable_duplicate'=>true],
+            ['first_ai'=>['source'=>'automatic_interiors','decision'=>'same_property']],
+            ['conflicts'=>['floor','total_floors']],['ai'=>null]] as $change) {
+            $this->assertNull($review::distinction($source,$target,$change+$pair));
+        }
+        $this->enableAutomaticDuplicates();
+        $case = $source->moderationCases()->create(['type'=>'duplicate_review', 'status'=>'open',
+            'blocking'=>true, 'version'=>1, 'submitted_at'=>now(), 'reason_codes'=>['automatic_duplicate_check']]);
+        $guard = \App\Services\PropertyDuplicate\DuplicatePublicationGuard::class;
+        $guard::schedule($source, $case, true);
+        $pair += ['id'=>$target->id, 'score'=>65, 'input_hash'=>$guard::input($target)];
+        app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle(DB::table('property_duplicate_checks')->sole(), 'clarify', [$pair]);
+        $this->assertSame('published', $source->fresh()->publication_status);
+        $this->assertSame('approved', $case->fresh()->status);
+        $this->assertSame('unique', DB::table('property_duplicate_checks')->sole()->decision);
+        $source->owner_client_id = 8;
+        $source->rooms = 5;
+        $source->floor = 2;
+        $source->total_area = 150;
+        $source->total_floors = 12;
+        $pair['owner'] = false;
+        $pair['signals'] = [];
+        $pair['conflicts'] = ['floor','rooms','total_area','total_floors'];
+        $pair['photos'] = ['similar'=>2,'common_matches'=>2];
+        $pair['ai']['source'] = 'automatic_interiors';
+        $this->assertSame('common_photos_distinct_layouts', $review::distinction($source,$target,$pair));
+        $pair['photos']['common_matches'] = 1;
+        $this->assertNull($review::distinction($source,$target,$pair));
+        $message = \App\Services\PropertyDuplicate\DuplicateDecisionEngine::reviewReason([$pair]);
+        $this->assertStringContainsString('этаж', $message);
+        $this->assertStringContainsString('Похожих фото: 2', $message);
+    }
+
     public function test_shell_shared_interiors_require_private_versioned_agent_clarification(): void
     {
         [$agent, $rop] = $this->users();

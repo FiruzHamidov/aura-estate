@@ -21,6 +21,30 @@ final class DuplicateDecisionEngine
         return $decision;
     }
 
+    /** Only describe evidence categories. Candidate links are permission-scoped separately. */
+    public static function reviewReason(array $pairs): string
+    {
+        $labels = ['floor'=>'этаж', 'total_floors'=>'этажность дома', 'rooms'=>'число комнат',
+            'total_area'=>'площадь', 'geo'=>'координаты', 'house'=>'номер дома', 'unit'=>'номер квартиры',
+            'section'=>'секция', 'block'=>'корпус', 'type_id'=>'тип недвижимости', 'location_id'=>'населённый пункт'];
+        $details = [];
+        foreach ($pairs as $pair) {
+            if (($pair['decision'] ?? null) !== 'clarify') continue;
+            $photos = $pair['photos'] ?? [];
+            $reasons = [];
+            if (!empty($photos['exact'])) $reasons[] = 'Одинаковых фото: '.(int) $photos['exact'].'.';
+            elseif (!empty($photos['similar'])) $reasons[] = 'Похожих фото: '.(int) $photos['similar'].'.';
+            if (!empty($photos['private_matches'])) $reasons[] = 'Есть совпадения интерьеров.';
+            if (!empty($pair['owner'])) $reasons[] = 'Совпадает контакт владельца.';
+            $fields = array_intersect_key($labels, array_flip($pair['conflicts'] ?? []));
+            if ($fields) $reasons[] = 'Расхождения: '.implode(', ', $fields).'.';
+            if (!$reasons) $reasons[] = 'По фото и характеристикам нельзя уверенно отличить объекты.';
+            $details[] = implode(' ', $reasons);
+        }
+        if (!$details) return 'Не все совпадения удалось исключить. Требуется проверка администратора.';
+        return implode(' ', array_unique($details)).' Требуется проверка администратора.';
+    }
+
     public static function probable(array $pair): bool
     {
         foreach ([$pair['ai'] ?? [], $pair['first_ai'] ?? []] as $ai) {
