@@ -101,6 +101,20 @@ final class PropertyModerationAccess
         return false;
     }
 
+    public function canClarifyAsSupervisor(User $user, Property $property): bool
+    {
+        if ($user->status !== User::STATUS_ACTIVE || !$user->hasPermission('properties.duplicates.view')) {
+            return false;
+        }
+        $withinScope = match ($user->role?->slug) {
+            'rop' => app(RopGroupAccess::class)->allows($user, $property),
+            'branch_director' => $user->branch_id && $this->propertyBranchId($property) === (int) $user->branch_id,
+            default => false,
+        };
+
+        return $withinScope && ($this->canEdit($user, $property) || $this->canModerate($user, $property));
+    }
+
     public function canArchiveListing(User $user, Property $property): bool
     {
         return ! $user->hasRole('agent') && $this->canEdit($user, $property);
