@@ -115,14 +115,21 @@ final class PropertyModerationAccess
         return $withinScope && ($this->canEdit($user, $property) || $this->canModerate($user, $property));
     }
 
+    public function canPublishUnderResponsibility(User $user, Property $property): bool
+    {
+        return $user->status === User::STATUS_ACTIVE
+            && !\App\Support\ClientPresentation::enabled()
+            && $this->canModerate($user, $property)
+            && ($this->canClarifyAsSupervisor($user, $property) || $this->duplicateAdmin($user));
+    }
+
     /** Bind consent to the exact checks shown, including changes without a listing edit. */
     public function responsibilitySnapshot(User $user, Property $property, \Illuminate\Support\Collection $cases): ?string
     {
         if ($property->publication_status !== 'pending' || $property->moderation_status !== 'pending'
             || $property->requiresExplicitReopening() || $property->duplicate_of_property_id
             || ($property->deal_status ?? 'available') !== 'available' || $cases->isEmpty()
-            || \App\Support\ClientPresentation::enabled() || !$this->canClarifyAsSupervisor($user, $property)
-            || !$this->canModerate($user, $property)) {
+            || !$this->canPublishUnderResponsibility($user, $property)) {
             return null;
         }
         if ($property->moderationCases()->where('status', 'rejected')->where('blocking', true)->exists()

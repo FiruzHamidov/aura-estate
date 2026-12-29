@@ -2551,7 +2551,7 @@ class PropertyModerationWorkflowTest extends TestCase
         [$agent, $rop, $director] = $this->users();
         $original = $this->publishedProperty($agent);
         $this->enableAutomaticDuplicates();
-        foreach ([$rop, $director] as $actor) {
+        foreach ([$rop, $director, $this->duplicateAdmin(), $this->duplicateAdmin('superadmin')] as $actor) {
             $p = $this->publishedProperty($agent);
             $row = DB::table('property_duplicate_checks')->where('property_id', $p->id)->sole();
             $access = app(\App\Services\PropertyModeration\PropertyModerationAccess::class);
@@ -2562,9 +2562,11 @@ class PropertyModerationWorkflowTest extends TestCase
             $p->refresh();
             $snapshot = $access->capabilities($actor, $p)['responsibility_snapshot'];
             $this->assertNotNull($snapshot);
-            $this->actingAs($actor)->getJson('/api/property-moderation-cases?include_responsibility=1')
-                ->assertOk()->assertJsonPath('data.0.responsibility_snapshot', $snapshot)
-                ->assertJsonMissingPath('data.0.duplicate_candidates')->assertJsonMissingPath('data.0.property');
+            if ($actor === $rop || $actor === $director) {
+                $this->actingAs($actor)->getJson('/api/property-moderation-cases?include_responsibility=1')
+                    ->assertOk()->assertJsonPath('data.0.responsibility_snapshot', $snapshot)
+                    ->assertJsonMissingPath('data.0.duplicate_candidates')->assertJsonMissingPath('data.0.property');
+            }
             $this->assertNull($access->capabilities($agent, $p)['responsibility_snapshot']);
             $url = "/api/properties/{$p->id}/moderation/approve-all";
             $post = fn ($user, $body) => $this->actingAs($user)->postJson($url, $body,
@@ -2575,7 +2577,7 @@ class PropertyModerationWorkflowTest extends TestCase
                 $rop->supervisedGroups()->detach();
                 $post($rop, $body)->assertNotFound();
                 $rop->supervisedGroups()->attach(1);
-            } else {
+            } elseif ($actor === $director) {
                 $director->forceFill(['branch_id'=>2])->save();
                 $post($director, $body)->assertForbidden();
                 $director->forceFill(['branch_id'=>1])->save();
