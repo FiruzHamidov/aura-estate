@@ -115,6 +115,48 @@ final class PropertyModerationAccess
         return $withinScope && ($this->canEdit($user, $property) || $this->canModerate($user, $property));
     }
 
+    /** Bind consent to the exact checks shown, including changes without a listing edit. */
+    public function responsibilitySnapshot(User $user, Property $property, \Illuminate\Support\Collection $cases): ?string
+    {
+        if ($property->publication_status !== 'pending' || $property->moderation_status !== 'pending'
+            || $property->requiresExplicitReopening() || $property->duplicate_of_property_id
+            || ($property->deal_status ?? 'available') !== 'available' || $cases->isEmpty()
+            || \App\Support\ClientPresentation::enabled() || !$this->canClarifyAsSupervisor($user, $property)
+            || !$this->canModerate($user, $property)) {
+            return null;
+        }
+        if ($property->moderationCases()->where('status', 'rejected')->where('blocking', true)->exists()
+            || $property->moderationCases()->whereHas('duplicateCandidates', fn ($q) => $q
+                ->where('decision', PropertyDuplicateCandidate::DECISION_CONFIRMED)->whereNull('reversed_at'))->exists()) {
+            return null;
+        }
+
+        $snapshot = [$property->id, $property->moderation_version, $user->id];
+        foreach ($cases->sortBy('id') as $case) {
+            $case->setRelation('property', $property);
+            if ((!$case->blocking && isset($case->proposed_snapshot['staged_fields']))
+                || $case->type === PropertyModerationCase::TYPE_APPEAL || $case->escalated_at
+                || ($case->type !== PropertyModerationCase::TYPE_DUPLICATE && !$this->canDecideCase($user, $case))) {
+                return null;
+            }
+            $snapshot[] = [$case->id, $case->version];
+            if ($case->type !== PropertyModerationCase::TYPE_DUPLICATE) continue;
+
+            $check = Schema::hasTable('property_duplicate_checks')
+                ? \Illuminate\Support\Facades\DB::table('property_duplicate_checks')
+                    ->where('moderation_case_id', $case->id)->latest('id')->first() : null;
+            if (($check && $check->status !== 'completed')
+                || (!$check && in_array('automatic_duplicate_check', $case->reason_codes ?? [], true))) {
+                return null;
+            }
+            $snapshot[] = [$check?->id, $case->duplicateCandidates->sortBy('id')->map(
+                fn ($candidate) => [$candidate->id, $candidate->candidate_property_id, $candidate->decision]
+            )->values()->all()];
+        }
+
+        return hash('sha256', json_encode($snapshot, JSON_THROW_ON_ERROR));
+    }
+
     public function canArchiveListing(User $user, Property $property): bool
     {
         return ! $user->hasRole('agent') && $this->canEdit($user, $property);
@@ -332,6 +374,7 @@ final class PropertyModerationAccess
             'can_submit' => $canEdit && ! $requiresReturn,
             'can_moderate' => $canEdit || $canModerate,
             'can_approve' => (! $requiresReturn && $decidableCases->isNotEmpty()) || $canApproveDuplicateAppeal,
+            'responsibility_snapshot' => $this->responsibilitySnapshot($user, $property, $openCases),
             'can_approve_all' => ! $requiresReturn && $openCases->isNotEmpty()
                 && $decidableCases->count() === $openCases->count()
                 && ! $openCases->contains('type', PropertyModerationCase::TYPE_APPEAL)

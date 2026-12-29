@@ -61,9 +61,17 @@ final class PropertyModerationController extends Controller
         $user = $request->user();
         abort_unless($user->hasPermission('properties.moderate'), 403);
         $data = $request->validate(['type' => 'nullable|in:initial_review,price_increase,duplicate_review,content_review,appeal', 'per_page' => 'nullable|integer|min:1|max:100']);
-        $query = PropertyModerationCase::query()->open()->with(['property.photos', 'parentCase', 'submitter.role', 'duplicateCandidates.candidateProperty.photos'])->oldest('submitted_at');
+        $query = PropertyModerationCase::query()->open()->with(['property.photos', 'parentCase', 'submitter.role'])->oldest('submitted_at');
         $query->whereHas('property', fn ($properties) => $this->access->scopeModeratable($properties, $user));
-        if (! $this->access->duplicateAdmin($user)) {
+        $supervisor = $request->boolean('include_responsibility')
+            && in_array($user->role?->slug, ['rop', 'branch_director'], true)
+            && $user->hasPermission('properties.duplicates.view') && !\App\Support\ClientPresentation::enabled();
+        if ($supervisor) {
+            $query->with('property.moderationCases', fn ($cases) => $cases->open()->with('duplicateCandidates'));
+        } else {
+            $query->with('duplicateCandidates.candidateProperty.photos');
+        }
+        if (!$supervisor && ! $this->access->duplicateAdmin($user)) {
             $query->where('type', '!=', PropertyModerationCase::TYPE_DUPLICATE);
         }
         if (! $this->access->duplicateAdmin($user, 'override')) {
@@ -72,7 +80,22 @@ final class PropertyModerationController extends Controller
         $query->when($data['type'] ?? null, fn ($cases, $type) => $cases->where('type', $type));
 
         $page = $query->paginate($data['per_page'] ?? 25);
-        $page->getCollection()->each(function (PropertyModerationCase $case) use ($user): void {
+        $page->getCollection()->each(function (PropertyModerationCase $case) use ($user, $supervisor): void {
+            if ($supervisor) {
+                $property = $case->property;
+                $snapshot = $this->access->responsibilitySnapshot($user, $property, $property->moderationCases);
+                // Never serialize matches or other objects from the supervisor queue.
+                $case->unsetRelation('property');
+                $case->unsetRelation('duplicateCandidates');
+                $case->setAttribute('responsibility_snapshot', $snapshot);
+                $case->setAttribute('moderation_version', $property->moderation_version);
+                if ($case->type === PropertyModerationCase::TYPE_DUPLICATE) {
+                    $case->setVisible(['id','type','status','property_id','version','responsibility_snapshot','moderation_version','can_decide']);
+                    $case->setAttribute('can_decide', false);
+                    return;
+                }
+                $case->setRelation('property', (clone $property)->unsetRelation('moderationCases'));
+            }
             $blockedReason = $this->access->decisionBlockReason($user, $case);
             $case->setAttribute('can_decide', $blockedReason === null);
             $case->setAttribute('blocked_reason', $blockedReason);
@@ -136,13 +159,16 @@ final class PropertyModerationController extends Controller
 
     public function approveAll(Request $request, Property $property)
     {
-        $data = $request->validate(['comment' => 'nullable|string|max:2000', 'version' => 'required|integer|min:0']);
+        $data = $request->validate(['comment' => 'nullable|string|max:2000', 'version' => 'required|integer|min:0',
+            'responsibility_snapshot' => 'required_with:accept_responsibility|string|size:64',
+            'accept_responsibility' => 'required_with:responsibility_snapshot|boolean|in:1']);
 
         return response()->json(['data' => $this->mutationData($this->moderation->approveAllCases(
             $property,
             $request->user(),
             $data['version'],
             $data['comment'] ?? null,
+            $data['responsibility_snapshot'] ?? null,
         ))]);
     }
 
