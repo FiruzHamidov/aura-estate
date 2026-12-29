@@ -502,8 +502,7 @@ final class PropertyModerationService
         return DB::transaction(function () use ($property, $actor, $expectedVersion, $comment, $responsibility): Property {
             if ($responsibility !== null) {
                 [$actor, $lockedProperty] = app(\App\Services\GroupAccess\PropertyWriteLock::class)->acquire($actor, $property);
-                abort_unless($this->access->canClarifyAsSupervisor($actor, $lockedProperty)
-                    && $this->access->canModerate($actor, $lockedProperty), 403);
+                abort_unless($this->access->canPublishUnderResponsibility($actor, $lockedProperty), 403);
             } else {
                 $lockedProperty = Property::query()->lockForUpdate()->findOrFail($property->id);
             }
