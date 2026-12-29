@@ -497,10 +497,16 @@ final class PropertyModerationService
         });
     }
 
-    public function approveAllCases(Property $property, User $actor, int $expectedVersion, ?string $comment = null): Property
+    public function approveAllCases(Property $property, User $actor, int $expectedVersion, ?string $comment = null, ?string $responsibility = null): Property
     {
-        return DB::transaction(function () use ($property, $actor, $expectedVersion, $comment): Property {
-            $lockedProperty = Property::query()->lockForUpdate()->findOrFail($property->id);
+        return DB::transaction(function () use ($property, $actor, $expectedVersion, $comment, $responsibility): Property {
+            if ($responsibility !== null) {
+                [$actor, $lockedProperty] = app(\App\Services\GroupAccess\PropertyWriteLock::class)->acquire($actor, $property);
+                abort_unless($this->access->canClarifyAsSupervisor($actor, $lockedProperty)
+                    && $this->access->canModerate($actor, $lockedProperty), 403);
+            } else {
+                $lockedProperty = Property::query()->lockForUpdate()->findOrFail($property->id);
+            }
             abort_if((int) $lockedProperty->moderation_version !== $expectedVersion, 409, 'MODERATION_VERSION_CONFLICT');
             $this->assertCanPublish($lockedProperty);
             abort_if($this->hasConfirmedDuplicate($lockedProperty), 409, 'DUPLICATE_BLOCK_ACTIVE');
@@ -508,7 +514,19 @@ final class PropertyModerationService
             $cases = $lockedProperty->moderationCases()->open()->lockForUpdate()->get();
             abort_if($cases->isEmpty(), 409, 'MODERATION_CASE_NOT_OPEN');
 
+            if ($responsibility !== null) {
+                abort_unless($responsibility === $this->access->responsibilitySnapshot($actor, $lockedProperty, $cases),
+                    409, 'MODERATION_VERSION_CONFLICT');
+                $comment = 'Объявление проверено. Принимаю ответственность за публикацию и достоверность данных. Дублей нет.';
+            }
+
             foreach ($cases as $case) {
+                if ($responsibility !== null && $case->type === PropertyModerationCase::TYPE_DUPLICATE) {
+                    $case->duplicateCandidates()->where('decision', PropertyDuplicateCandidate::DECISION_PENDING)
+                        ->update(['decision' => PropertyDuplicateCandidate::DECISION_NOT_DUPLICATE,
+                            'decided_by' => $actor->id, 'decided_at' => now(), 'comment' => $comment]);
+                    continue;
+                }
                 $case->setRelation('property', $lockedProperty);
                 abort_if($case->type === PropertyModerationCase::TYPE_APPEAL, 409, 'APPEAL_REQUIRES_SEPARATE_DECISION');
                 abort_unless($this->access->canDecideCase($actor, $case), 403, strtoupper($this->access->decisionBlockReason($actor, $case) ?? 'MODERATION_PERMISSION_DENIED'));
@@ -534,6 +552,7 @@ final class PropertyModerationService
                 $this->event($lockedProperty, $case, 'moderation_case_approved', $actor, [
                     'comment' => $comment,
                     'bulk' => true,
+                    'responsibility_accepted' => $responsibility !== null,
                 ]);
             }
 
@@ -543,6 +562,10 @@ final class PropertyModerationService
                 'moderation_version' => (int) $lockedProperty->moderation_version + 1,
                 'approved_content_snapshot' => $this->contentSnapshot($lockedProperty),
             ], $this->approvedPricePayload($lockedProperty->getAttributes(), $actor->id)))->save();
+
+            if ($responsibility !== null) {
+                abort_unless(Property::publicSearchable()->whereKey($lockedProperty->id)->exists(), 409, 'PUBLICATION_BLOCKED');
+            }
 
             return $lockedProperty->fresh();
         });

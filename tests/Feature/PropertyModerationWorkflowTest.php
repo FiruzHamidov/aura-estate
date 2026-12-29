@@ -2546,6 +2546,92 @@ class PropertyModerationWorkflowTest extends TestCase
         }
     }
 
+    public function test_responsible_publication_requires_scoped_consent_for_current_review(): void
+    {
+        [$agent, $rop, $director] = $this->users();
+        $original = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        foreach ([$rop, $director] as $actor) {
+            $p = $this->publishedProperty($agent);
+            $row = DB::table('property_duplicate_checks')->where('property_id', $p->id)->sole();
+            $access = app(\App\Services\PropertyModeration\PropertyModerationAccess::class);
+            $this->assertNull($access->capabilities($actor, $p->fresh())['responsibility_snapshot']);
+            $pair = ['id'=>$original->id, 'decision'=>'clarify', 'signals'=>[], 'score'=>80,
+                'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original)];
+            app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle($row, 'clarify', [$pair]);
+            $p->refresh();
+            $snapshot = $access->capabilities($actor, $p)['responsibility_snapshot'];
+            $this->assertNotNull($snapshot);
+            $this->actingAs($actor)->getJson('/api/property-moderation-cases?include_responsibility=1')
+                ->assertOk()->assertJsonPath('data.0.responsibility_snapshot', $snapshot)
+                ->assertJsonMissingPath('data.0.duplicate_candidates')->assertJsonMissingPath('data.0.property');
+            $this->assertNull($access->capabilities($agent, $p)['responsibility_snapshot']);
+            $url = "/api/properties/{$p->id}/moderation/approve-all";
+            $post = fn ($user, $body) => $this->actingAs($user)->postJson($url, $body,
+                ['Idempotency-Key' => (string) \Illuminate\Support\Str::uuid()]);
+            $body = ['version'=>$p->moderation_version, 'responsibility_snapshot'=>$snapshot, 'accept_responsibility'=>true];
+            $post($agent, $body)->assertForbidden();
+            if ($actor === $rop) {
+                $rop->supervisedGroups()->detach();
+                $post($rop, $body)->assertNotFound();
+                $rop->supervisedGroups()->attach(1);
+            } else {
+                $director->forceFill(['branch_id'=>2])->save();
+                $post($director, $body)->assertForbidden();
+                $director->forceFill(['branch_id'=>1])->save();
+            }
+            $post($actor, array_diff_key($body, ['accept_responsibility'=>true]))->assertUnprocessable();
+            $post($actor, ['accept_responsibility'=>false]+$body)->assertUnprocessable();
+            $post($actor, ['responsibility_snapshot'=>str_repeat('a',64)]+$body)->assertConflict();
+            $this->assertSame('pending', $p->fresh()->publication_status);
+            $post($actor, $body)->assertOk()->assertJsonPath('data.publication_status', 'published');
+            $this->assertTrue(Property::publicSearchable()->whereKey($p->id)->exists());
+            $case = $p->moderationCases()->where('type','duplicate_review')->sole();
+            $this->assertEquals($actor->id, $case->decided_by);
+            $this->assertStringContainsString('ответственность', $case->decision_comment);
+            $event = \App\Models\PropertyModerationEvent::where('moderation_case_id', $case->id)
+                ->where('event_type', 'moderation_case_approved')->sole();
+            $this->assertEquals($actor->id, $event->actor_id);
+            $this->assertTrue($event->payload['responsibility_accepted']);
+            $this->assertSame('not_duplicate', $case->duplicateCandidates()->sole()->decision);
+            $post($actor, $body)->assertConflict();
+        }
+    }
+
+    public function test_supervisors_can_clarify_only_inside_their_scope(): void
+    {
+        [$agent, $rop, $director] = $this->users();
+        $original = $this->publishedProperty($agent);
+        $this->enableAutomaticDuplicates();
+        (require database_path('migrations/2026_12_25_080000_create_property_unit_answers.php'))->up();
+        foreach (['unit', 'section', 'block', 'position', 'same'] as $index => $kind) {
+            $p = $this->publishedProperty($agent);
+            $row = DB::table('property_duplicate_checks')->where('property_id',$p->id)->sole();
+            $pair = ['id'=>$original->id, 'decision'=>'clarify', 'signals'=>[], 'score'=>80,
+                'input_hash'=>\App\Services\PropertyDuplicate\DuplicatePublicationGuard::input($original)];
+            app(\App\Jobs\FinalizePropertyDuplicateCheck::class)->handle($row, 'clarify', [$pair]);
+            $url = "/api/properties/{$p->id}";
+            $actor = $index % 2 ? $rop : $director;
+            $check = $this->actingAs($actor)->getJson("$url/duplicate-status")->assertOk()
+                ->assertJsonPath('duplicate_check.matches.0.can_clarify', true)
+                ->assertJsonPath('duplicate_check.matches.0.supervisor_clarification', true)->json('duplicate_check');
+            $post = ['kind'=>$kind, 'version'=>$check['version'], 'check_id'=>$row->id, 'candidate_id'=>$original->id];
+            if ($kind !== 'same') $post += ['current'=>'12','other'=>'13'];
+            if (!$index) {
+                $rop->supervisedGroups()->detach();
+                $this->actingAs($rop)->postJson("$url/unit-clarification", $post)->assertNotFound();
+                $rop->supervisedGroups()->attach(1);
+                $director->forceFill(['branch_id'=>2])->save();
+                $this->actingAs($director)->postJson("$url/unit-clarification", $post)->assertForbidden();
+                $director->forceFill(['branch_id'=>1])->save();
+            }
+            $this->actingAs($actor)->postJson("$url/unit-clarification", $post)->assertNoContent();
+            $this->assertDatabaseHas('property_unit_answers', ['actor_id'=>$actor->id, 'check_id'=>$row->id]);
+            $this->assertSame('pending', $p->fresh()->publication_status);
+            if ($kind === 'same') $this->assertNotNull($p->moderationCases()->open()->sole()->escalated_at);
+        }
+    }
+
     public function test_shell_shared_interiors_require_private_versioned_agent_clarification(): void
     {
         [$agent, $rop] = $this->users();
@@ -2564,7 +2650,8 @@ class PropertyModerationWorkflowTest extends TestCase
             ->assertJsonPath('duplicate_check.matches.0.can_clarify', true)->json('duplicate_check');
         $post = ['check_id'=>$check['check_id'], 'version'=>$check['version'], 'candidate_id'=>$original->id,
             'kind'=>'position','current'=>'справа от лифта','other'=>'слева'];
-        $this->actingAs($rop)->postJson("$url/unit-clarification", $post)->assertStatus(409);
+        $this->actingAs($rop)->getJson("$url/duplicate-status")
+            ->assertJsonPath('duplicate_check.matches.0.supervisor_clarification', true);
         $this->actingAs($agent)->postJson("$url/unit-clarification", ['candidate_id'=>999]+$post)->assertStatus(409);
         $this->postJson("$url/unit-clarification", $post)->assertNoContent();
         $this->postJson("$url/unit-clarification", $post)->assertStatus(409);
@@ -2650,7 +2737,7 @@ class PropertyModerationWorkflowTest extends TestCase
 
     public function test_high_confidence_reused_interiors_stay_pending_without_archiving_or_agent_override(): void
     {
-        [$agent] = $this->users();
+        [$agent, $rop] = $this->users();
         $original = $this->publishedProperty($agent);
         $this->enableAutomaticDuplicates();
         (require database_path('migrations/2026_12_25_080000_create_property_unit_answers.php'))->up();
@@ -2664,6 +2751,16 @@ class PropertyModerationWorkflowTest extends TestCase
         $this->actingAs($agent)->getJson("/api/properties/{$source->id}/duplicate-status")
             ->assertJsonPath('duplicate_check.matches.0.probable_duplicate',true)
             ->assertJsonPath('duplicate_check.matches.0.can_clarify',false);
+        $url = "/api/properties/{$source->id}";
+        $check = $this->actingAs($rop)->getJson("$url/duplicate-status")
+            ->assertJsonPath('duplicate_check.matches.0.can_clarify', true)->json('duplicate_check');
+        $this->postJson("$url/unit-clarification", [
+            'kind'=>'position','current'=>'слева','other'=>'справа','candidate_id'=>$original->id,
+            'version'=>$check['version'],'check_id'=>$check['check_id'],
+        ])->assertNoContent();
+        $this->assertNotNull($source->moderationCases()->open()->sole()->escalated_at);
+        $this->assertSame('pending', $source->fresh()->publication_status);
+        $this->assertSame(1, DB::table('property_duplicate_checks')->count());
     }
 
     public function test_listing_change_cache_uses_facts_instead_of_job_id(): void

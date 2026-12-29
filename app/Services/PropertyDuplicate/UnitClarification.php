@@ -25,11 +25,13 @@ final class UnitClarification
 
         $access = app(PropertyModerationAccess::class);
         $owner = in_array($user->id, [(int) $p->agent_id, (int) $p->created_by], true) && $access->canEdit($user, $p);
-        if (!$owner && !$access->canModerate($user, $p)) return [];
+        $supervisor = $access->canClarifyAsSupervisor($user, $p);
+        if (!$owner && !$supervisor && !$access->canModerate($user, $p)) return [];
         $answer = self::answer($case->id, $target);
         if ($answer) return ['answer' => $answer];
 
-        return ['can_clarify' => $owner && !$case->escalated_at && !$case->decided_by
+        return ['supervisor_clarification' => $supervisor, 'owner_clarification' => $owner,
+            'can_clarify' => ($owner || $supervisor) && !$case->escalated_at && !$case->decided_by
             && $p->moderation_status === 'pending' && !$p->duplicate_of_property_id
             && !$p->requiresExplicitReopening() && ($p->deal_status ?? 'available') === 'available'
             && in_array('automatic_duplicate_check', $case->reason_codes ?? [], true)
@@ -51,6 +53,9 @@ final class UnitClarification
         $match = collect($status['matches'] ?? [])->firstWhere('id', $target);
         abort_unless(($match['can_clarify'] ?? false) && $status['version'] == $data['version']
             && $status['check_id'] == $data['check_id'], 409);
+        if (!empty($match['supervisor_clarification']) && empty($match['owner_clarification'])) {
+            abort_unless(in_array($data['kind'], ['unit', 'section', 'block', 'position', 'same'], true), 409);
+        }
         $case = PropertyModerationCase::lockForUpdate()->findOrFail($status['case_id']);
         $row = DB::table('property_duplicate_checks')->find($status['check_id']);
         $pair = collect(json_decode($row->evidence, true))->firstWhere('id', $target);
@@ -72,9 +77,12 @@ final class UnitClarification
         ]);
         $service = app(PropertyModerationService::class);
         $service->auditPropertyEvent($p, $user, 'unit_clarified', ['case_id'=>$case->id, 'candidate_id'=>$target, 'kind'=>$data['kind']]);
-        if ($data['kind'] === 'same') {
+        if ($data['kind'] === 'same' || !empty($match['probable_duplicate'])) {
+            $note = $data['kind'] === 'same'
+                ? "Сотрудник подтвердил совпадение с №$target."
+                : "Вероятный дубль. Получено уточнение по совпадению с №$target.";
             $case->update(['escalated_at'=>now(), 'version'=>$case->version+1,
-                'decision_comment'=>"Агент подтвердил совпадение с №$target. Требуется проверка администратора."]);
+                'decision_comment'=>"$note Требуется проверка администратора."]);
         } else {
             abort_unless($service->recheckPending($p), 409);
         }
