@@ -2571,6 +2571,18 @@ class PropertyModerationWorkflowTest extends TestCase
             $url = "/api/properties/{$p->id}/moderation/approve-all";
             $post = fn ($user, $body) => $this->actingAs($user)->postJson($url, $body,
                 ['Idempotency-Key' => (string) \Illuminate\Support\Str::uuid()]);
+            if ($actor === $rop || $actor === $director) {
+                $hold = $p->moderationCases()->create([
+                    'type'=>'content_review', 'blocking'=>true, 'status'=>'open', 'version'=>1,
+                    'reason_codes'=>['changed:listing_media_or_relations_changed'], 'escalated_at'=>now(),
+                    'submitted_at'=>now(), 'decision_comment'=>'Manual escalation',
+                ]);
+                $this->assertNull($access->capabilities($actor, $p->fresh())['responsibility_snapshot']);
+                $hold->update(['decision_comment'=>\App\Jobs\ReviewListingChanges::INCOMPLETE]);
+                $this->assertFalse($access->canDecideCase($actor, $hold));
+                $snapshot = $access->capabilities($actor, $p->fresh())['responsibility_snapshot'];
+                $this->assertNotNull($snapshot);
+            }
             $body = ['version'=>$p->moderation_version, 'responsibility_snapshot'=>$snapshot, 'accept_responsibility'=>true];
             $post($agent, $body)->assertForbidden();
             if ($actor === $rop) {

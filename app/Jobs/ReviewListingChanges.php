@@ -18,10 +18,17 @@ final class ReviewListingChanges implements ShouldQueue
 
     private const MEDIA = ['changed:photos_added', 'changed:photos', 'changed:photo_deleted', 'changed:photos_reordered', 'changed:listing_media_or_relations_changed'];
 
+    public const INCOMPLETE = 'ИИ не завершил проверку. Требуется решение администратора.';
+
+    public static function incomplete(PropertyModerationCase $case): bool
+    {
+        return $case->escalated_at && $case->decision_comment === self::INCOMPLETE && self::eligible($case);
+    }
+
     private const AUTOMATIC_HOLDS = [
         'Сначала администратор должен проверить возможный дубль.',
         'ИИ не подтвердил изменения с достаточной уверенностью. Требуется решение администратора.',
-        'ИИ не завершил проверку. Требуется решение администратора.',
+        self::INCOMPLETE,
         'Есть другие ограничения публикации. Требуется решение администратора.',
     ];
 
@@ -106,7 +113,7 @@ final class ReviewListingChanges implements ShouldQueue
                 return;
             }
             $comment = match (true) {
-                ! $result => 'ИИ не завершил проверку. Требуется решение администратора.',
+                ! $result => self::INCOMPLETE,
                 $check->decision !== 'unique' => 'Сначала администратор должен проверить возможный дубль.',
                 $safe => 'Есть другие ограничения публикации. Требуется решение администратора.',
                 default => 'ИИ не подтвердил изменения с достаточной уверенностью. Требуется решение администратора.',
