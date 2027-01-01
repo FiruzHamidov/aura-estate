@@ -141,6 +141,10 @@ final class PropertyModerationAccess
         $snapshot = [$property->id, $property->moderation_version, $user->id];
         foreach ($cases->sortBy('id') as $case) {
             $case->setRelation('property', $property);
+            if (\App\Jobs\ReviewListingChanges::incomplete($case)) {
+                $snapshot[] = [$case->id, $case->version, 'incomplete_ai'];
+                continue;
+            }
             if ((!$case->blocking && isset($case->proposed_snapshot['staged_fields']))
                 || $case->type === PropertyModerationCase::TYPE_APPEAL || $case->escalated_at
                 || ($case->type !== PropertyModerationCase::TYPE_DUPLICATE && !$this->canDecideCase($user, $case))) {

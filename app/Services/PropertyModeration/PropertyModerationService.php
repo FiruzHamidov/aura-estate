@@ -527,6 +527,9 @@ final class PropertyModerationService
                     continue;
                 }
                 $case->setRelation('property', $lockedProperty);
+                if ($responsibility !== null && \App\Jobs\ReviewListingChanges::incomplete($case)) {
+                    continue;
+                }
                 abort_if($case->type === PropertyModerationCase::TYPE_APPEAL, 409, 'APPEAL_REQUIRES_SEPARATE_DECISION');
                 abort_unless($this->access->canDecideCase($actor, $case), 403, strtoupper($this->access->decisionBlockReason($actor, $case) ?? 'MODERATION_PERMISSION_DENIED'));
                 abort_if(
